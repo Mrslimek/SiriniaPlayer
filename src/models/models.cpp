@@ -413,4 +413,52 @@ namespace mpdplayer {
     });
   }
 
+  void sortPlaylistList(std::vector<PlaylistInfo>& playlists, const SortSpec& spec) {
+    if (spec.field.empty()) {
+      return;
+    }
+    std::stable_sort(playlists.begin(), playlists.end(), [&spec](const PlaylistInfo& a, const PlaylistInfo& b) {
+      if (spec.field == "tracks") {
+        // Unknown counts (-1) always sort last, in both directions.
+        if (a.trackCount < 0 || b.trackCount < 0) {
+          if (a.trackCount < 0 && b.trackCount < 0) {
+            return false;
+          }
+          return a.trackCount >= 0;
+        }
+        const int cmp = a.trackCount == b.trackCount ? 0 : a.trackCount < b.trackCount ? -1 : 1;
+        return sortLess(cmp, spec.descending);
+      }
+      if (spec.field == "modified") {
+        // Unknown timestamps always sort last, in both directions.
+        // MPD reports ISO-8601 UTC, so lexical order is chronological.
+        if (a.lastModified.empty() || b.lastModified.empty()) {
+          if (a.lastModified.empty() && b.lastModified.empty()) {
+            return false;
+          }
+          return !a.lastModified.empty();
+        }
+        return sortLess(ciCompare(a.lastModified, b.lastModified), spec.descending);
+      }
+      return sortLess(ciCompare(a.name, b.name), spec.descending);
+    });
+  }
+
+  void markMissingPlaylistTracks(std::vector<Track>& playlistTracks, const std::vector<Track>& libraryTracks) {
+    if (libraryTracks.empty()) {
+      for (Track& track : playlistTracks) {
+        track.missing = false;
+      }
+      return;
+    }
+    std::unordered_set<std::string> libraryUris;
+    libraryUris.reserve(libraryTracks.size() * 2);
+    for (const Track& track : libraryTracks) {
+      libraryUris.insert(track.uri);
+    }
+    for (Track& track : playlistTracks) {
+      track.missing = !track.uri.empty() && !track.uri.contains("://") && !libraryUris.contains(track.uri);
+    }
+  }
+
 } // namespace mpdplayer

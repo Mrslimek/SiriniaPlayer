@@ -44,8 +44,18 @@ pattern: copy `lib/` verbatim and run `subdir('lib')`, see
   can be dragged via its right edge and is remembered. Dragging by the
   header area moves the window.
 
-Environment variables: `MPD_HOST`, `MPD_PORT`, `MPD_PASSWORD`,
-`MPD_MUSIC_DIR` (used to find local cover files, see Limitations).
+Connection: on first launch (no saved connection and no environment
+configuration) a setup dialog probes this machine for a local MPD
+(install, default port `localhost:6600`, local socket) and lets you
+connect there or to another server — host, port and optional password,
+or a Unix socket path as the host. The choice is saved in
+`settings.txt` (`mpd.host` / `mpd.port` / `mpd.password`) and can be
+changed later in Settings → MPD → "Change connection…".
+
+Environment variables: `MPD_HOST`, `MPD_PORT`, `MPD_PASSWORD` override
+the saved connection when set (handy for sandbox instances), and
+`MPD_MUSIC_DIR` is used to find local cover files (see Limitations).
+Precedence: environment > saved settings > `localhost:6600`.
 Debug aids: `MPDPLAYER_START_PAGE=Albums|Artists|Tracks|Playlists|Queue`,
 `MPDPLAYER_TEST_OPEN_ALBUM=<substring>`, `MPDPLAYER_TEST_ARTIST=<name>`,
 plus the library's own `MPDPLAYER_APP_ASSETS_DIR` /

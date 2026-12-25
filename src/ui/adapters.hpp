@@ -189,6 +189,9 @@ namespace mpdplayer {
     std::function<void(int)> onPlayQueuePos;
     std::function<void(int)> onDeleteQueuePos;
     std::function<void(int, int)> onMoveQueuePos;
+    // Playlist-detail drag reorder (same grip/drag machinery as the
+    // queue; indexes are real playlist indexes, unfiltered only).
+    std::function<void(int, int)> onMovePlaylistTrack;
     std::function<void(const std::string&)> onOpenArtist;
     std::function<void(const std::string&)> onPlayArtist;
     std::function<void(const std::string&)> onPlayPlaylist;

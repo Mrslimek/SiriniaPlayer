@@ -20,7 +20,7 @@ add_project_arguments('-DSIRINIA_VERSION="' + meson.project_version() + '"', lan
 noctalia_ui_build_codecs = true
 subdir('lib')
 
-libmpdclient_dep = dependency('libmpdclient', version: '>=2.20')
+libmpdclient_dep = dependency('libmpdclient', version: '>=2.23')
 threads_dep = dependency('threads')
 libcurl_dep = dependency('libcurl')
 nlohmann_json_dep = dependency('nlohmann_json')
@@ -31,6 +31,7 @@ executable('sirinia',
     'src/app/application.cpp',
     'src/models/models.cpp',
     'src/mpd/mpd_client.cpp',
+    'src/mpd/mpd_endpoint.cpp',
     'src/mpd/mpd_worker.cpp',
     'src/ui/main_window.cpp',
     'src/system/icon_resolver.cpp',
@@ -98,6 +99,35 @@ test_theme = executable('test_theme',
   include_directories: include_directories('src'),
 )
 test('theme', test_theme)
+
+test_mpd_endpoint = executable('test_mpd_endpoint',
+  sources: files(
+    'tests/test_mpd_endpoint.cpp',
+    'src/mpd/mpd_endpoint.cpp',
+  ),
+  include_directories: include_directories('src'),
+)
+test('mpd-endpoint', test_mpd_endpoint)
+
+# Sandbox-gated playlist integration test: builds always, runs (and
+# really connects) only when SIRINIA_TEST_MPD_PORT is set; see
+# tests/test_mpd_playlists.cpp and tests/sandbox-mpd.sh.
+test_mpd_playlists = executable('test_mpd_playlists',
+  sources: files(
+    'tests/test_mpd_playlists.cpp',
+    'src/mpd/mpd_client.cpp',
+    'src/mpd/mpd_endpoint.cpp',
+    'src/mpd/mpd_worker.cpp',
+    'src/models/models.cpp',
+  ),
+  dependencies: [
+    noctalia_ui_dep,
+    libmpdclient_dep,
+    threads_dep,
+  ],
+  include_directories: include_directories('src'),
+)
+test('mpd-playlists', test_mpd_playlists)
 
 foreach icon_size : ['512x512', '256x256', '128x128', '64x64']
   install_data(files('assets/icons/hicolor' / icon_size / 'apps' / 'sirinia.png'),

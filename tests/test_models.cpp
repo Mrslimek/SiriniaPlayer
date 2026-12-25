@@ -334,6 +334,32 @@ namespace {
     CHECK((artistNames() == std::vector<std::string>{"Gamma", "Beta", "alpha"}));
     sortArtistList(artists, SortSpec{.field = "tracks"});
     CHECK((artistNames() == std::vector<std::string>{"Gamma", "alpha", "Beta"}));
+
+    std::vector<PlaylistInfo> playlists = {
+        {.name = "Beta", .lastModified = "2026-01-02T00:00:00Z", .trackCount = 5},
+        {.name = "alpha", .lastModified = "", .trackCount = 12},
+        {.name = "Gamma", .lastModified = "2026-01-03T00:00:00Z", .trackCount = -1},
+        {.name = "delta", .lastModified = "2026-01-01T00:00:00Z", .trackCount = 5},
+    };
+    const auto playlistNames = [&playlists] {
+      std::vector<std::string> out;
+      for (const PlaylistInfo& playlist : playlists) {
+        out.push_back(playlist.name);
+      }
+      return out;
+    };
+    sortPlaylistList(playlists, SortSpec{.field = "name"});
+    CHECK((playlistNames() == std::vector<std::string>{"alpha", "Beta", "delta", "Gamma"}));
+    sortPlaylistList(playlists, SortSpec{.field = "tracks", .descending = true});
+    // Unknown count (-1) sorts last even descending; ties stay stable.
+    CHECK((playlistNames() == std::vector<std::string>{"alpha", "Beta", "delta", "Gamma"}));
+    sortPlaylistList(playlists, SortSpec{.field = "tracks"});
+    CHECK((playlistNames() == std::vector<std::string>{"Beta", "delta", "alpha", "Gamma"}));
+    sortPlaylistList(playlists, SortSpec{.field = "modified"});
+    // Empty timestamp sorts last even ascending.
+    CHECK((playlistNames() == std::vector<std::string>{"delta", "Beta", "Gamma", "alpha"}));
+    sortPlaylistList(playlists, SortSpec{.field = "modified", .descending = true});
+    CHECK((playlistNames() == std::vector<std::string>{"Gamma", "Beta", "delta", "alpha"}));
   }
 
   void testTrackColumns() {
@@ -356,6 +382,36 @@ namespace {
     CHECK_EQ_STR(trackColumnTitle("unknown"), "Title");
   }
 
+  void testMissingPlaylistTracks() {
+    const std::vector<Track> library = {
+        makeTrack("Game music/OST/CD 1/03. Lumiere.flac", "Lumiere", "A", "", "OST"),
+        makeTrack("Game music/OST/CD 1/01. Alicia.flac", "Alicia", "A", "", "OST"),
+        makeTrack("Game music/OST/Favorite/01. Alicia.flac", "Alicia (Fav)", "A", "", "OST"),
+        makeTrack("local/song.mp3", "Song", "B", "", "Local"),
+    };
+    std::vector<Track> playlist = {
+        makeTrack("Game music/OST/CD 1/03. Lumiere.flac", "", "", "", ""),          // present
+        makeTrack("2025 - OST/CD 1/03. Lumiere.mp3", "", "", "", ""),               // dead (replaced)
+        makeTrack("2025 - OST/CD 1/01. Alicia.mp3", "", "", "", ""),                // dead, suffix-unique
+        makeTrack("gone/never-existed.mp3", "", "", "", ""),                        // dead, no match
+        makeTrack("https://example.com/stream.mp3", "", "", "", ""),                // stream: exempt
+        makeTrack("Game music/OST/CD 1/03. Lumiere.flac", "", "", "", ""),          // duplicate present
+    };
+    markMissingPlaylistTracks(playlist, library);
+    CHECK(!playlist[0].missing);
+    CHECK(playlist[1].missing);
+    CHECK(playlist[2].missing);
+    CHECK(playlist[3].missing);
+    CHECK(!playlist[4].missing);
+    CHECK(!playlist[5].missing);
+
+    // Empty library = unknown, never flagged.
+    markMissingPlaylistTracks(playlist, {});
+    for (const Track& track : playlist) {
+      CHECK(!track.missing);
+    }
+  }
+
 } // namespace
 
 int main() {
@@ -370,5 +426,6 @@ int main() {
   testSearch();
   testSorting();
   testTrackColumns();
+  testMissingPlaylistTracks();
   return testharness::report("models");
 }

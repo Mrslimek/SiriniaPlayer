@@ -246,3 +246,220 @@ distinct collaboration credit string became its own list entry.
   appears under Lana Del Rey, and Jay-Z collaborations under Jay-Z).
 - Trade-off: an artist who only ever appears as a track credit (never
   as an album artist) has no Artists-list entry of their own.
+
+## 4. Volume icon shows muted while volume is at 100%
+
+- **Status:** Open (reported 2026-12-25). Fix deliberately deferred —
+  logged here so it isn't forgotten; revisit after the MPD playlist /
+  outputs work (`MPD_INTEGRATION_PLAN.md`).
+- **Area:** Playback bar volume button glyph (`Application::syncPlaybackBar`,
+  `src/ui/main_window.cpp:5930-5935`); volume value originates in
+  `MpdClient::fetchPlayback` (`src/mpd/mpd_client.cpp:193`,
+  `mpd_status_get_volume`).
+- **Severity:** Cosmetic/confusing. The volume is fully up (100%, as
+  shown by the popup slider), yet the bar icon renders the
+  speaker-with-cross ("muted/off") glyph.
+
+### Symptoms
+
+- Bar volume icon shows `volume-off` despite the volume being at 100%
+  in Sirinia (popup slider full).
+
+### Suspects (unproven)
+
+- `mpd_status_get_volume()` returns `-1` when the server reports no
+  mixer volume (documented snapshot default is also `-1` =
+  "no mixer"). The glyph selection treats every `volume <= 0` as
+  muted (`volume-off`), so `-1` (unknown/no-mixer) and a real `0`
+  (muted by user) collapse into the same icon — and the button is
+  also disabled via `setEnabled(volume >= 0)` at line 5931. If the
+  user's server (multiple outputs incl. `pulse` + `httpd`) omits
+  `volume` from `status`, the icon reads "muted" while audio plays
+  at full level through the output's own mixer.
+- Alternatively the snapshot volume lags/stales (e.g. still `-1`/0
+  from an earlier disconnected/mock update) while the popup slider
+  shows a fresher value — check whether slider and glyph read the
+  same field at the same time.
+
+### Next steps when revisiting
+
+1. Log `m_playback.volume` alongside the rendered glyph for one
+   `syncPlaybackBar` call to pin which value drives the wrong icon.
+2. Give "unknown" (`-1`) its own glyph treatment (e.g. plain
+   `volume-2` enabled, or the off glyph only for a true `0`), and
+   decide whether the button should stay enabled to *set* a volume
+   even when the server reports none.
+
+## 5. Double-click activation is unpredictable — user can't tell what it will do
+
+- **Status:** Open (reported 2026-12-25). Deliberately deferred —
+  logged so it gets a proper UX pass later; do not just flip click
+  counts without addressing discoverability.
+- **Area:** All entity activation. The double-click gate lives in
+  `Application::activationAllowed()` (400 ms same-entity pairing,
+  wired into the album grid, entity grid and track-list adapters in
+  `src/ui/adapters.hpp` / `src/app/application.cpp`); outcomes are
+  dispatched per adapter mode/page in `src/ui/main_window.cpp`.
+- **Severity:** UX — core interaction model. The user reports they
+  often don't know what a double-click on an entity will do before
+  doing it.
+
+### Symptoms
+
+- Single click only selects/highlights; the activating second click
+  within 400 ms then does something **context-dependent**:
+  - Album tile/row → opens the album page (does not play).
+  - Artist tile/row → opens the artist page.
+  - Playlist tile/row → opens the playlist detail.
+  - Folder → navigates into it (Miller columns behave differently
+    again per column).
+  - Track row (any page) → **plays the track in context**, which
+    under Sirinia's Play semantics *replaces the whole queue*.
+  - Artist-page album headers: the Play button and collapse chevron
+    are single-click exceptions inside an otherwise double-click
+    surface; tile hover Play buttons are likewise single-click.
+- Nothing in the UI announces "double-click to …" — no tooltip,
+  cursor, or hover affordance states the pending action, and the
+  outcome differs per entity type and page, so it has to be memorized.
+- Timing feel: a slower second click (>400 ms) silently does nothing
+  (two selects), which reads as broken; a fast accidental
+  double-click on a track replaces the queue without warning beyond
+  the semantics themselves.
+- Keyboard equivalence is equally hidden: Enter on the focused
+  entity activates exactly like double-click (`activateIndex(...,
+  gated=false)` bypasses the gate), with no visible hint.
+
+### Related prior decisions (context, not to silently undo)
+
+- Activation was deliberately reworked to the Luciole file-view model
+  (single=select, double=open/play, Play buttons exempt) after an
+  interim click-count setting was implemented and then removed at the
+  user's request — "no setting" was the decision at the time. Any fix
+  here should revisit discoverability first (affordances/hints/
+  consistency), and only reintroduce configurability with the user.
+- Play = replace queue with the selected context is a separate,
+  deliberate spec decision; the surprise is the *hiddenness* of the
+  trigger, not the semantics.
+
+### Next steps when revisiting
+
+1. Audit every activatable surface (grids, lists, Miller, artist
+   page headers/rows, detail pages) and tabulate: single-click
+   effect, double-click effect, keyboard-Enter effect, and any
+   single-click exceptions. Look for inconsistencies beyond the
+   intended open-vs-play split.
+2. Add discoverability: e.g. hover tooltips naming the action
+   ("Double-click to play from here"), a first-run/empty-state hint,
+   or a subtle affordance on rows/tiles. Decide whether track rows
+   need a stronger confirmation affordance given queue replacement.
+3. Re-decide the timing/exemption rules with the user (400 ms window,
+   Play-button and header exceptions, any setting) based on the audit
+   — the model itself may be fine once it's predictable.
+
+## 6. System icons do not follow the Noctalia color scheme (`FollowsColorScheme` themes)
+
+- **Status:** Open (reported 2026-12-25, from a comparison with
+  Luciole after installing a different icon pack).
+- **Area:** System icon-theme rendering (folder icons in the Folders
+  views). `src/system/icon_resolver.{hpp,cpp}` resolves icon files but
+  never applies the palette; the vendored lib already exposes
+  `lib/render/codecs/icon_color_scheme.h` (`setIconColorScheme`) —
+  Sirinia just never calls it.
+- **Severity:** Visual consistency. With themes like Colloid/Papirus
+  active, folder icons keep the theme's baked-in colors instead of
+  following the Noctalia palette, while Luciole's follow it.
+
+### Symptoms
+
+- Install a `FollowsColorScheme=true` icon theme (e.g. Colloid):
+  Sirinia's folder icons stay in the theme's stock colors; Luciole
+  recolors the same icons to the active Noctalia palette.
+- Switching the Noctalia palette (dark/light, builtin palettes)
+  recolors all Sirinia UI but leaves the system icons unchanged.
+
+### Root cause / mechanism
+
+- Such themes ship SVGs with a `<style id="current-color-scheme">`
+  block defining semantic colors (`Text`, `Highlight`, …) with
+  baked-in defaults, meant to be overridden by the host application
+  per the freedesktop icon-theme spec.
+- Luciole does this via `IconResolver::colorSchemeThemeRoots()` +
+  `WorkspaceApplication::updateIconColorScheme()`, pushing
+  `iconColorSchemeStylesheet(palette)` on every palette change.
+- Sirinia deliberately skipped this: `src/system/icon_resolver.hpp`
+  documents "no … color-scheme following", and
+  `NoctaliaPaletteWatcher` only calls `setPalette()` for the UI —
+  nothing wires the palette into icon rendering. The lib machinery
+  (`codecs::setIconColorScheme(roots, colors)`) already exists.
+
+### Possible fix directions (not yet attempted)
+
+- In Sirinia only (not vendored `lib/`): detect
+  `FollowsColorScheme` theme roots in the resolver, subscribe to
+  existing palette changes (`NoctaliaPaletteWatcher::setPalette`
+  path), call `codecs::setIconColorScheme(...)` with the current
+  palette, and force an icon-cache reload so rendered icons pick up
+  the new stylesheet. Mind SVG-only applicability (PNG icons in the
+  same theme should be left alone) and cache invalidation cost.
+
+### Reproduction
+
+1. Set a `FollowsColorScheme=true` theme (e.g. Colloid) as the
+   system icon theme.
+2. Open Sirinia's Folders page and compare folder icon colors with
+   Luciole's, then switch the Noctalia palette and compare again.
+
+## 7. Track artist hidden behind album artist — unsearchable, wrong in lists
+
+- **Status:** Open (reported 2026-12-25, with screenshots).
+- **Area:** `Track::displayArtist()` (`src/models/models.hpp:32`) and
+  every consumer of it: track rows/subtitles, Tracks details-columns
+  Artist cell, playback bar, MPRIS metadata — and all search filters
+  (Tracks page, Queue find, Folder filter, global search).
+- **Severity:** Correctness/discoverability for compilation and
+  various-artist albums. Guest/credited track artists simply do not
+  exist in Sirinia's search or row display.
+
+### Symptoms
+
+Example: "Crazy For You" — track artist **Lana Del Rey**, album
+artist **Grand Theft Auto VI** (as the track-details page itself
+shows in separate Artist / Album Artist rows):
+
+- Tracks page, search `lana del rey` → 4 tracks, "Crazy For You"
+  missing, even though she is the track artist.
+- Tracks page, search `crazy for you` → the track's Artist column
+  reads "Grand Theft Auto VI", not "Lana Del Rey".
+- By extension: row subtitles, the playback bar artist label, and
+  MPRIS `artist` all show the album artist; the track menu's
+  "Open artist" opens the album artist's page.
+
+### Root cause
+
+`displayArtist()` returns `albumArtist` whenever it is non-empty,
+falling back to the track `artist` only when album artist is absent.
+Search filters match against `displayArtist()` only — the track
+`artist` field is never searched (Tracks filter
+`application.cpp:2889`, Queue find `:2876`, global search `:3003`,
+folder filter `:207`).
+
+Note the deliberate distinction from bug #3: using album artist for
+the **Artists list / album grouping key** (`albumKeyForTrack`,
+`models.cpp:15`) was an intentional decision. The bug is that the
+same album-artist preference leaked into **display and search**,
+where the track artist is the meaningful value (and both fields
+should be searchable). Artist *collections* already handle track
+credits correctly via `trackCreditsArtist()` — search just doesn't
+use it.
+
+### Fix directions (not yet attempted)
+
+- Rows/columns/bar/MPRIS: show the track artist (falling back to
+  album artist only when track artist is empty) — or show track
+  artist when it differs from album artist. Keep album-artist
+  grouping untouched.
+- Search: match against **both** `artist` and `albumArtist` (and
+  ideally the split credits via `trackCreditsArtist()`), in Tracks,
+  Queue find, Folder filter and global search alike.
+- "Open artist" menu/bar actions: follow the track artist when one
+  exists, since that's who the user clicked on.

@@ -3,6 +3,8 @@
 #include <mpd/client.h>
 
 #include <algorithm>
+#include <charconv>
+#include <cstring>
 #include <format>
 #include <utility>
 
@@ -142,20 +144,113 @@ namespace mpdplayer {
     std::ranges::sort(out.allTracks, [](const Track& a, const Track& b) { return a.uri < b.uri; });
     out.albums = groupTracksIntoAlbums(out.allTracks);
 
-    out.playlists.clear();
-    if (mpd_send_list_playlists(m_connection)) {
-      while (mpd_pair* pair = mpd_recv_pair(m_connection)) {
-        if (pair->name != nullptr && pair->value != nullptr && std::string_view(pair->name) == "playlist") {
-          out.playlists.push_back(PlaylistInfo{.name = pair->value});
-        }
-        mpd_return_pair(m_connection, pair);
-      }
-      (void)mpd_response_finish(m_connection);
-    }
+    // Stored-playlist names/counts are metadata-only (playlistlength,
+    // not per-playlist song downloads). A metadata failure leaves the
+    // playlist list empty/partial but must not fail the whole library.
+    std::string playlistError;
+    (void)fetchPlaylistsMetadata(out.playlists, playlistError);
     out.connected = true;
     out.mock = false;
     out.error.clear();
     return ensureOk(error);
+  }
+
+  bool MpdClient::fetchPlaylistsMetadata(std::vector<PlaylistInfo>& out, std::string& error) {
+    out.clear();
+    if (!ensureOk(error)) {
+      return false;
+    }
+    if (!mpd_send_list_playlists(m_connection)) {
+      error = errorMessage();
+      (void)mpd_connection_clear_error(m_connection);
+      return false;
+    }
+    while (mpd_pair* pair = mpd_recv_pair(m_connection)) {
+      if (pair->name != nullptr && pair->value != nullptr && std::string_view(pair->name) == "playlist") {
+        out.push_back(PlaylistInfo{.name = pair->value});
+      } else if (pair->name != nullptr && pair->value != nullptr &&
+                 std::string_view(pair->name) == "Last-Modified" && !out.empty()) {
+        out.back().lastModified = pair->value;
+      }
+      mpd_return_pair(m_connection, pair);
+    }
+    (void)mpd_response_finish(m_connection);
+    if (mpd_connection_get_error(m_connection) != MPD_ERROR_SUCCESS) {
+      error = errorMessage();
+      (void)mpd_connection_clear_error(m_connection);
+      return false;
+    }
+    // Entry counts via the dedicated playlistlength command: one tiny
+    // round trip per playlist instead of downloading every song just
+    // to count it. A failed count (playlist deleted mid-scan by
+    // another client, permission, ...) stays unknown (-1) and must
+    // not poison the rest of the fetch.
+    for (PlaylistInfo& info : out) {
+      std::string lengthError;
+      int songs = -1;
+      if (fetchPlaylistLength(info.name, songs, lengthError)) {
+        info.trackCount = songs;
+      }
+    }
+    error.clear();
+    return true;
+  }
+
+  bool MpdClient::fetchPlaylistLength(const std::string& name, int& songs, std::string& error) {
+    songs = -1;
+    if (!ensureOk(error)) {
+      return false;
+    }
+    if (!mpd_send_playlistlength(m_connection, name.c_str())) {
+      error = errorMessage();
+      (void)mpd_connection_clear_error(m_connection);
+      return false;
+    }
+    while (mpd_pair* pair = mpd_recv_pair(m_connection)) {
+      if (pair->name != nullptr && pair->value != nullptr && std::string_view(pair->name) == "songs") {
+        int parsed = -1;
+        const auto result =
+            std::from_chars(pair->value, pair->value + std::strlen(pair->value), parsed);
+        if (result.ec == std::errc() && parsed >= 0) {
+          songs = parsed;
+        }
+      }
+      mpd_return_pair(m_connection, pair);
+    }
+    (void)mpd_response_finish(m_connection);
+    if (mpd_connection_get_error(m_connection) != MPD_ERROR_SUCCESS) {
+      error = errorMessage();
+      (void)mpd_connection_clear_error(m_connection);
+      return false;
+    }
+    return songs >= 0;
+  }
+
+  bool MpdClient::sendIdleStoredPlaylist(std::string& error) {
+    if (!ensureOk(error)) {
+      return false;
+    }
+    if (mpd_send_idle_mask(m_connection, MPD_IDLE_STORED_PLAYLIST)) {
+      return true;
+    }
+    error = errorMessage();
+    (void)mpd_connection_clear_error(m_connection);
+    return false;
+  }
+
+  unsigned MpdClient::recvIdle() {
+    if (m_connection == nullptr) {
+      return 0;
+    }
+    const unsigned mask = static_cast<unsigned>(mpd_recv_idle(m_connection, true));
+    if (mask == 0) {
+      (void)mpd_connection_clear_error(m_connection);
+    }
+    return mask;
+  }
+
+  int MpdClient::socketFd() const {
+    return m_connection != nullptr ? mpd_connection_get_fd(m_connection) : -1;
   }
 
   bool MpdClient::fetchPlayback(PlaybackSnapshot& out, std::string& error) {
@@ -532,6 +627,13 @@ namespace mpdplayer {
       return true;
     }
     error = errorMessage();
+    // A failed add (e.g. a dead playlist entry) leaves a sticky
+    // server error on the connection: without clearing it, every
+    // subsequent command short-circuits in ensureOk and a resilient
+    // multi-add loop (PlayContext) loses all remaining good tracks.
+    if (m_connection != nullptr) {
+      (void)mpd_connection_clear_error(m_connection);
+    }
     return false;
   }
 
@@ -565,6 +667,91 @@ namespace mpdplayer {
     }
     error = errorMessage();
     return false;
+  }
+
+  bool MpdClient::addToPlaylist(const std::string& name, const std::string& uri, std::string& error) {
+    // playlistadd creates the playlist when it does not exist yet.
+    if (ensureOk(error) && mpd_run_playlist_add(m_connection, name.c_str(), uri.c_str())) {
+      return true;
+    }
+    error = errorMessage();
+    // Same sticky-error clearing as addUri: one bad URI must not
+    // poison the remaining adds of a bulk playlist addition.
+    if (m_connection != nullptr) {
+      (void)mpd_connection_clear_error(m_connection);
+    }
+    return false;
+  }
+
+  bool MpdClient::deleteFromPlaylist(const std::string& name, unsigned pos, std::string& error) {
+    if (ensureOk(error) && mpd_run_playlist_delete(m_connection, name.c_str(), pos)) {
+      return true;
+    }
+    error = errorMessage();
+    return false;
+  }
+
+  bool MpdClient::moveInPlaylist(const std::string& name, unsigned from, unsigned to, std::string& error) {
+    if (ensureOk(error) && mpd_run_playlist_move(m_connection, name.c_str(), from, to)) {
+      return true;
+    }
+    error = errorMessage();
+    return false;
+  }
+
+  bool MpdClient::clearPlaylist(const std::string& name, std::string& error) {
+    if (ensureOk(error) && mpd_run_playlist_clear(m_connection, name.c_str())) {
+      return true;
+    }
+    error = errorMessage();
+    return false;
+  }
+
+  bool MpdClient::deletePlaylist(const std::string& name, std::string& error) {
+    if (ensureOk(error) && mpd_run_rm(m_connection, name.c_str())) {
+      return true;
+    }
+    error = errorMessage();
+    return false;
+  }
+
+  bool MpdClient::renamePlaylist(const std::string& from, const std::string& to, std::string& error) {
+    if (ensureOk(error) && mpd_run_rename(m_connection, from.c_str(), to.c_str())) {
+      return true;
+    }
+    error = errorMessage();
+    return false;
+  }
+
+  bool MpdClient::saveQueueAsPlaylist(const std::string& name, int mode, std::string& error) {
+    const mpd_queue_save_mode saveMode = mode == 1   ? MPD_QUEUE_SAVE_MODE_APPEND
+        : mode == 2                                  ? MPD_QUEUE_SAVE_MODE_REPLACE
+                                                     : MPD_QUEUE_SAVE_MODE_CREATE;
+    if (ensureOk(error) && mpd_run_save_queue(m_connection, name.c_str(), saveMode)) {
+      return true;
+    }
+    error = errorMessage();
+    return false;
+  }
+
+  bool MpdClient::playlistExists(const std::string& name) {
+    if (m_connection == nullptr) {
+      return false;
+    }
+    if (!mpd_send_list_playlists(m_connection)) {
+      (void)mpd_connection_clear_error(m_connection);
+      return false;
+    }
+    bool found = false;
+    while (mpd_pair* pair = mpd_recv_pair(m_connection)) {
+      if (pair->name != nullptr && pair->value != nullptr && std::string_view(pair->name) == "playlist" &&
+          name == pair->value) {
+        found = true;
+      }
+      mpd_return_pair(m_connection, pair);
+    }
+    (void)mpd_response_finish(m_connection);
+    return found;
   }
 
 } // namespace mpdplayer

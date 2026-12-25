@@ -1066,6 +1066,16 @@ namespace mpdplayer {
             .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
             .maxLines = 1,
         })));
+        // Dead-playlist-entry marker (Track::missing): shown right of
+        // the title block in playlist detail rows. Hidden by default;
+        // bindText resets it for pooled rows.
+        m_missingGlyph = static_cast<Glyph*>(addChild(ui::glyph({
+            .glyph = "alert-triangle",
+            .glyphSize = 18.0F,
+            .color = colorSpecFromRole(ColorRole::Error),
+            .visible = false,
+            .participatesInLayout = false,
+        })));
 
         // Details-columns row (Tracks page): positional cells whose
         // content/widths follow the current column order at bind time.
@@ -1156,6 +1166,13 @@ namespace mpdplayer {
       void bindText(const std::string& indexText, const std::string& title, const std::string& subtitle,
                     const std::string& duration, const std::string& highlightQuery = {}) {
         m_title->setFontWeight(FontWeight::Normal);
+        // Pooled-row reset: undo any previous binding's missing style.
+        m_title->setColor(colorSpecFromRole(ColorRole::OnSurface));
+        m_subtitle->setColor(colorSpecFromRole(ColorRole::OnSurfaceVariant));
+        if (m_missingGlyph != nullptr) {
+          m_missingGlyph->setVisible(false);
+          m_missingGlyph->setParticipatesInLayout(false);
+        }
         m_index->setText(indexText);
         if (!highlightQuery.empty()) {
           m_title->setUseMarkup(true);
@@ -1169,6 +1186,25 @@ namespace mpdplayer {
         m_subtitle->setText(subtitle);
         m_subtitle->setVisible(!subtitle.empty());
         m_duration->setText(duration);
+      }
+
+      // Dead playlist entry styling (call after bindText): error
+      // colors, the dead path as subtitle, and the alert glyph.
+      // bindText resets all of this for pooled rows.
+      void setMissing(bool missing, const std::string& uri) {
+        if (!missing) {
+          return;
+        }
+        m_title->setColor(colorSpecFromRole(ColorRole::Error));
+        m_subtitle->setColor(colorSpecFromRole(ColorRole::Error));
+        if (!uri.empty()) {
+          m_subtitle->setText(uri);
+          m_subtitle->setVisible(true);
+        }
+        if (m_missingGlyph != nullptr) {
+          m_missingGlyph->setVisible(true);
+          m_missingGlyph->setParticipatesInLayout(true);
+        }
       }
 
       // Details-columns mode (Tracks page): swaps the title/subtitle
@@ -1502,6 +1538,7 @@ namespace mpdplayer {
       std::array<Label*, 6> m_columnLabels{};
       Label* m_title = nullptr;
       Label* m_subtitle = nullptr;
+      Glyph* m_missingGlyph = nullptr;
       Label* m_duration = nullptr;
       Button* m_playButton = nullptr;
       Button* m_dragHandle = nullptr;
@@ -2190,7 +2227,24 @@ namespace mpdplayer {
           onShowPlaylistMenu(name, anchor, offX, offY);
         }
       };
-      row.bindText("", (*playlists)[index].name, "", "", highlightQuery);
+      std::string modifiedText;
+      if ((*playlists)[index].trackCount >= 0) {
+        modifiedText = std::format("{} tracks", (*playlists)[index].trackCount);
+      }
+      if (!(*playlists)[index].lastModified.empty()) {
+        std::string modified = "Modified " + (*playlists)[index].lastModified;
+        for (char& c : modified) {
+          if (c == 'T') {
+            c = ' ';
+          }
+        }
+        if (!modified.empty() && modified.back() == 'Z') {
+          modified.pop_back();
+        }
+        modifiedText = modifiedText.empty() ? std::move(modified)
+                                            : modifiedText + " · " + modified;
+      }
+      row.bindText("", (*playlists)[index].name, modifiedText, "", highlightQuery);
       row.showArtwork(false);
       row.showLeadGlyph("playlist");
       break;
@@ -2344,14 +2398,31 @@ namespace mpdplayer {
         row.bindText(indexText, track.displayTitle(), joinParts({track.displayArtist(), track.album}),
                      formatTime(track.durationSeconds), highlightQuery);
       }
+      if (mode == TrackListMode::PlaylistTracks) {
+        row.setMissing(track.missing, track.uri);
+      }
       row.showLeadGlyph(nullptr);
       row.showArtwork(true);
       bindTrackArtwork(track);
       row.setShowPlay(false);
       row.setShowMenu(true);
-      row.m_onShowMenu = [this, track](Node* anchor, float offX, float offY) {
+      if (mode == TrackListMode::PlaylistTracks && !queueFiltered) {
+        Node* rowNode = &item;
+        row.setShowDragHandle(true);
+        row.m_onDragPress = [this, index, rowNode](float sceneX, float sceneY, bool pressed) {
+          onQueueDragPress(index, rowNode, sceneX, sceneY, pressed);
+        };
+        row.m_onDragMotion = [this, index](float sceneX, float sceneY) { onQueueDragMotion(index, sceneX, sceneY); };
+      }
+      // Playlist detail passes the index within the playlist (for
+      // "Remove from playlist"); other modes pass -1 here. The
+      // right-click path computes the same in onSecondaryActivate.
+      const int menuPos = mode == TrackListMode::PlaylistTracks
+                              ? (track.pos >= 0 ? track.pos : static_cast<int>(index))
+                              : -1;
+      row.m_onShowMenu = [this, track, menuPos](Node* anchor, float offX, float offY) {
         if (onShowTrackMenu) {
-          onShowTrackMenu(track, -1, anchor, offX, offY);
+          onShowTrackMenu(track, menuPos, anchor, offX, offY);
         }
       };
       break;
@@ -2481,7 +2552,9 @@ namespace mpdplayer {
       // Tracks / AlbumTracks / PlaylistTracks: double-click plays the
       // track in this page's context (see playTrackInContext).
       if (tracks != nullptr && index < tracks->size() && onPlayTrack && allowed()) {
-        onPlayTrack((*tracks)[index], static_cast<int>(index));
+        // Filtered playlist copies carry the real index in pos.
+        const Track& track = (*tracks)[index];
+        onPlayTrack(track, track.pos >= 0 ? track.pos : static_cast<int>(index));
       }
       break;
     }
@@ -2554,9 +2627,15 @@ namespace mpdplayer {
     default:
       if (tracks != nullptr && index < tracks->size() && onShowTrackMenu) {
         const Track& track = (*tracks)[index];
+        // Queue mode passes the real queue position; playlist-detail
+        // mode passes the index within the playlist (listplaylistinfo
+        // songs carry no Pos) so the track menu can offer
+        // "Remove from playlist" at the right position.
         const int queuePos = mode == TrackListMode::Queue
                                  ? (track.pos >= 0 ? track.pos : static_cast<int>(index))
-                                 : -1;
+                                 : mode == TrackListMode::PlaylistTracks
+                                     ? (track.pos >= 0 ? track.pos : static_cast<int>(index))
+                                     : -1;
         onShowTrackMenu(track, queuePos, rowNode, offX, offY);
       }
       break;
@@ -2585,14 +2664,25 @@ namespace mpdplayer {
       drag.dragRowNode->setOpacity(1.0F);
     }
     hideQueueDropIndicator();
-    if (!drag.moved || !drag.insertionIndex || !onMoveQueuePos) {
+    if (!drag.moved || !drag.insertionIndex) {
       return;
     }
     std::size_t insertion = *drag.insertionIndex;
     if (insertion > drag.fromIndex) {
       --insertion; // moveListItem semantics -> MPD move target index
     }
-    if (insertion != drag.fromIndex) {
+    if (insertion == drag.fromIndex) {
+      return;
+    }
+    if (mode == TrackListMode::PlaylistTracks) {
+      // Unfiltered only (grip hidden while filtered), so adapter
+      // indexes are real playlist indexes.
+      if (onMovePlaylistTrack) {
+        onMovePlaylistTrack(static_cast<int>(drag.fromIndex), static_cast<int>(insertion));
+      }
+      return;
+    }
+    if (onMoveQueuePos) {
       onMoveQueuePos(static_cast<int>(drag.fromIndex), static_cast<int>(insertion));
     }
   }
@@ -2883,6 +2973,10 @@ namespace mpdplayer {
     m_activeSearchQuery = nullptr;
     m_globalSearchInput = nullptr;
     m_searchResultsBox = nullptr;
+    m_setupHostInput = nullptr;
+    m_setupPortInput = nullptr;
+    m_setupPasswordInput = nullptr;
+    m_promptInput = nullptr;
     m_npArtwork = nullptr;
     m_npArtPlaceholder = nullptr;
     m_npArtKey.clear();
@@ -2962,7 +3056,7 @@ namespace mpdplayer {
         {"microphone", "Artists", "Browse your music library by artist", Page::Artists},
         {"music", "Tracks", "Browse all tracks in your library", Page::Tracks},
         {"folder", "Folders", "Browse the music folders on the server", Page::Folders},
-        {"playlist", "Playlists", "Browse playlists stored on the server (experimental)", Page::Playlists},
+        {"playlist", "Playlists", "Browse playlists stored on the server", Page::Playlists},
         {"settings", "Settings", "Connection, keybindings, network and audio output settings", Page::Settings},
     };
     const auto navSelected = [this](Page defPage) {
@@ -3958,13 +4052,29 @@ namespace mpdplayer {
       m_listAdapter->mode = TrackListMode::Playlists;
       m_listAdapter->highlightQuery = m_playlistsQuery;
       m_listAdapter->playlists = &m_visiblePlaylists;
-      auto header = pageHeader("Playlists", std::format("{} playlists (experimental)", m_library.playlists.size()));
+      auto header = pageHeader("Playlists", std::format("{} playlists", m_library.playlists.size()));
       header->addChild(searchRow(m_playlistsQuery, "Search playlists…",
                                  [this](const std::string& text) { m_playlistsQuery = text; }));
       header->addChild(makeViewSwitch(false, m_playlistsGridView ? 0 : 1, [this](std::size_t index) {
         setPageGridView(Page::Playlists, index == 0);
       }));
       header->addChild(sortButton(Page::Playlists, header.get()));
+      Flex* playlistsHeaderRaw = header.get();
+      header->addChild(ui::button({
+          .glyph = "dots-vertical",
+          .variant = ButtonVariant::Ghost,
+          .tooltip = "Playlist actions",
+          .minWidth = 36.0F,
+          .minHeight = 36.0F,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this, playlistsHeaderRaw] {
+            std::vector<EntityMenuItem> items;
+            items.push_back({"New playlist…", "plus", false, true, [this] { promptNewPlaylist(); }});
+            showEntityMenu(playlistsHeaderRaw, playlistsHeaderRaw->width(), playlistsHeaderRaw->height(),
+                           std::move(items));
+          },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
       content->addChild(std::move(header));
       if (m_library.playlists.empty()) {
         content->addChild(emptyLabel("playlist", "No playlists on the server"));
@@ -3994,13 +4104,25 @@ namespace mpdplayer {
           .color = colorSpecFromRole(ColorRole::OnSurface),
           .maxLines = 1,
       }));
+      std::size_t missingCount = 0;
+      for (const Track& track : m_playlistTracks) {
+        if (track.missing) {
+          ++missingCount;
+        }
+      }
       texts->addChild(ui::label({
-          .text = m_playlistTracksLoaded ? std::format("{} tracks", m_playlistTracks.size()) : "Loading…",
+          .text = m_playlistTracksLoaded
+              ? (missingCount > 0
+                     ? std::format("{} tracks · {} missing", m_playlistTracks.size(), missingCount)
+                     : std::format("{} tracks", m_playlistTracks.size()))
+              : "Loading…",
           .fontSize = Style::fontSizeCaption,
-          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+          .color = colorSpecFromRole(missingCount > 0 ? ColorRole::Error : ColorRole::OnSurfaceVariant),
           .maxLines = 1,
       }));
       header->addChild(std::move(texts));
+      header->addChild(searchRow(m_playlistQuery, "Find in playlist…",
+                                 [this](const std::string& text) { m_playlistQuery = text; }));
       header->addChild(ui::button({
           .text = "Play",
           .glyph = "player-play-filled",
@@ -4010,17 +4132,57 @@ namespace mpdplayer {
           .styleRadius = Style::radiusMd,
           .onClick = [this] { clearQueueUndo(); m_worker.playPlaylist(m_selectedPlaylist); },
       }));
+      Flex* detailHeaderRaw = header.get();
+      header->addChild(ui::button({
+          .glyph = "dots-vertical",
+          .variant = ButtonVariant::Ghost,
+          .tooltip = "Playlist actions",
+          .minWidth = 36.0F,
+          .minHeight = 36.0F,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this, detailHeaderRaw] {
+            std::vector<EntityMenuItem> items;
+            items.push_back({"Clear playlist", "eraser", true,
+                             m_playlistTracksLoaded && !m_playlistTracks.empty(),
+                             [this] { promptConfirmClearPlaylist(m_selectedPlaylist); }});
+            items.push_back({"Rename…", "edit", false, true,
+                             [this] { promptRenamePlaylist(m_selectedPlaylist); }});
+            items.push_back({"Delete playlist", "trash", true, true,
+                             [this] { promptConfirmDeletePlaylist(m_selectedPlaylist); }});
+            showEntityMenu(detailHeaderRaw, detailHeaderRaw->width(), detailHeaderRaw->height(),
+                           std::move(items));
+          },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
       content->addChild(std::move(header));
       if (!m_playlistTracksLoaded) {
         content->addChild(emptyLabel("hourglass-empty", "Loading playlist…"));
       } else if (m_playlistTracks.empty()) {
-        content->addChild(emptyLabel("playlist", "This playlist is empty"));
+        content->addChild(emptyLabel("playlist", "This playlist is empty", "Add tracks from any track menu."));
+      } else if (!m_playlistQuery.empty() && m_visiblePlaylistTracks.empty()) {
+        content->addChild(emptyLabel("search", "No results",
+                                     std::format("No tracks matching \"{}\".", m_playlistQuery).c_str()));
       } else {
         m_listAdapter->mode = TrackListMode::PlaylistTracks;
-        m_listAdapter->highlightQuery.clear();
-        m_listAdapter->tracks = &m_playlistTracks;
+        m_listAdapter->highlightQuery = m_playlistQuery;
+        // Always the visible copy (full copy when unfiltered), like
+        // the Queue: a stable pointer whose contents swap under
+        // notifyDataChanged when the find query changes.
+        rebuildVisiblePlaylistTracks();
+        m_listAdapter->tracks = &m_visiblePlaylistTracks;
+        // Same filtered-copy contract as the queue: indexes are not
+        // real positions while filtered (grip drag disabled then).
+        m_listAdapter->queueFiltered = !m_playlistQuery.empty();
         m_listAdapter->currentQueuePos = -1;
-        content->addChild(makeList(m_detailScrollState));
+        // Drop-line overlay for grip drag-reorder, as in the Queue.
+        auto detailWrap = ui::flex(FlexDirection::Vertical, {.flexGrow = 1.0F});
+        Flex* wrapRaw = detailWrap.get();
+        wrapRaw->addChild(makeList(m_detailScrollState));
+        Box* indicatorPtr = nullptr;
+        wrapRaw->addChild(makeListDropIndicator(1.0F, &indicatorPtr));
+        m_listAdapter->queueDropIndicator = indicatorPtr;
+        m_listAdapter->queueDropContainer = wrapRaw;
+        content->addChild(std::move(detailWrap));
       }
       break;
     }
@@ -4061,6 +4223,33 @@ namespace mpdplayer {
           .minHeight = 36.0F,
           .styleRadius = Style::radiusMd,
           .onClick = [this] { jumpToCurrentQueueTrack(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      Flex* queueHeaderRaw = header.get();
+      header->addChild(ui::button({
+          .text = "Save as playlist…",
+          .glyph = "playlist-add",
+          .enabled = !m_playback.queue.empty(),
+          .variant = ButtonVariant::Ghost,
+          .tooltip = "Save the current queue as a playlist on the MPD server",
+          .minHeight = Style::controlHeightSm,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this, queueHeaderRaw] {
+            std::vector<EntityMenuItem> items;
+            items.push_back({"Save as new playlist…", "plus", false, true,
+                             [this] { promptSaveQueueAsNew(); }});
+            items.push_back({"Append queue to playlist…", "playlist-add", false, true,
+                             [this, queueHeaderRaw] {
+                               showSaveQueuePicker(queueHeaderRaw, queueHeaderRaw->width(),
+                                                   queueHeaderRaw->height(), 1);
+                             }});
+            items.push_back({"Replace playlist with queue…", "trash", true, true,
+                             [this, queueHeaderRaw] {
+                               showSaveQueuePicker(queueHeaderRaw, queueHeaderRaw->width(),
+                                                   queueHeaderRaw->height(), 2);
+                             }});
+            showEntityMenu(queueHeaderRaw, queueHeaderRaw->width(), queueHeaderRaw->height(), std::move(items));
+          },
           .configure = [](Button& button) { button.setTabStop(false); },
       }));
       // Two-step guard: clearing also stops playback, so the first
@@ -4974,9 +5163,27 @@ namespace mpdplayer {
       section("MPD", "server");
       {
         Flex* cardBody = card("MPD");
+        const MpdEndpoint& effectiveEndpoint = m_mpdEndpoint.endpoint;
+        const std::string shownServer =
+            serverText == "—" ? displayMpdEndpoint(effectiveEndpoint) : serverText;
+        const char* endpointSource = m_mpdEndpoint.source == MpdEndpointSource::Environment
+            ? "From MPD_HOST / MPD_PORT (environment overrides the saved value)."
+            : m_mpdEndpoint.source == MpdEndpointSource::Gui
+                ? "Saved in Sirinia — change it any time below."
+                : "Default (localhost:6600) — not configured yet.";
         settingsRow(cardBody, "Status", connected ? "MPD server connection." : "", valueControl(statusText));
-        settingsRow(cardBody, "Server", "Host and port from MPD_HOST / MPD_PORT (defaults localhost:6600).",
-                    valueControl(serverText));
+        settingsRow(cardBody, "Server", endpointSource, valueControl(shownServer));
+        settingsRow(cardBody, "Connection", "Host, port, password or Unix socket.",
+                    endControl(ui::button({
+                        .text = "Change connection…",
+                        .glyph = "server",
+                        .variant = ButtonVariant::Primary,
+                        .tooltip = "Open the connection setup dialog",
+                        .minHeight = Style::controlHeightSm,
+                        .styleRadius = Style::radiusMd,
+                        .onClick = [this] { openSetupDialog(false); },
+                        .configure = [](Button& button) { button.setTabStop(false); },
+                    })));
         settingsRow(cardBody, "MPD version", "", valueControl(versionText));
       }
       {
@@ -5096,7 +5303,7 @@ namespace mpdplayer {
             {Page::Artists, "Artists"},
             {Page::Tracks, "Tracks"},
             {Page::Folders, "Folders"},
-            {Page::Playlists, "Playlists (experimental)"},
+            {Page::Playlists, "Playlists"},
         };
         for (const auto& [navPage, navLabel] : kSidebarToggles) {
           const bool hidden = m_hiddenNavPages.contains(navPage);
@@ -5105,7 +5312,7 @@ namespace mpdplayer {
         }
         settingsCaption(cardBody,
                         "Hidden destinations are removed from the icon rail and the choice is saved. "
-                        "Settings always stays visible. Playlists are experimental and hidden by default.");
+                        "Settings always stays visible.");
       }
 
       section("About", "info-circle");
@@ -5130,6 +5337,339 @@ namespace mpdplayer {
       overlayAreaRaw->layout(*m_renderer);
     }
 
+    if (m_setupDialogOpen) {
+      // First-launch MPD setup (reused as the connection editor from
+      // Settings → MPD): shows what was found on this machine, then
+      // host/port/password fields for a local or remote server.
+      const float panelWidth = std::min(540.0F, std::max(320.0F, w - 80.0F));
+      const float innerWidth = panelWidth - 2.0F * Style::spaceLg;
+      auto overlay = ui::column({
+          .align = FlexAlign::Center,
+          .justify = FlexJustify::Center,
+          .fill = scaleAlpha(colorSpecFromRole(ColorRole::Scrim), 0.45F),
+          .width = w,
+          .height = h,
+      });
+      auto panel = ui::column({
+          .align = FlexAlign::Stretch,
+          .gap = Style::spaceMd,
+          .fill = colorSpecFromRole(ColorRole::Surface),
+          .width = panelWidth,
+          .configure = [](Flex& flex) {
+            flex.setPadding(Style::spaceLg, Style::spaceLg, Style::spaceLg, Style::spaceLg);
+            flex.setRadius(Style::radiusLg);
+            flex.setBorder(colorSpecFromRole(ColorRole::OutlineVariant), Style::borderWidth);
+          },
+      });
+      auto header = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+      header->addChild(ui::glyph({
+          .glyph = "server",
+          .glyphSize = Style::fontSizeTitle,
+          .color = colorSpecFromRole(ColorRole::Primary),
+      }));
+      header->addChild(ui::label({
+          .text = m_setupFirstRun ? "Welcome to Sirinia" : "MPD connection",
+          .fontSize = Style::fontSizeTitle,
+          .fontWeight = FontWeight::SemiBold,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .maxLines = 1,
+          .flexGrow = 1.0F,
+          .configure = [](Label& label) { label.setUseMarkup(false); },
+      }));
+      header->addChild(ui::button({
+          .glyph = "x",
+          .glyphSize = Style::baseGlyphSize,
+          .controlHeight = 24.0F,
+          .variant = ButtonVariant::Ghost,
+          .tooltip = m_setupFirstRun ? "Skip setup (Esc)" : "Close (Esc)",
+          .padding = Style::spaceXs,
+          .width = 24.0F,
+          .onClick = [this] { dismissSetupDialog(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      panel->addChild(std::move(header));
+      panel->addChild(ui::label({
+          .text = m_setupFirstRun
+              ? "Sirinia plays your music through an MPD server. We looked around this computer — "
+                "here is what we found:"
+              : "How Sirinia reaches your MPD server. Changes apply immediately, no restart needed.",
+          .fontSize = Style::fontSizeBody,
+          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+      }));
+
+      const auto detectionRow = [](bool ok, const std::string& title, const std::string& caption) {
+        auto row = ui::row({.align = FlexAlign::Start, .gap = Style::spaceSm});
+        row->addChild(ui::glyph({
+            .glyph = ok ? "check" : "x",
+            .glyphSize = Style::fontSizeBody,
+            .color = colorSpecFromRole(ok ? ColorRole::Primary : ColorRole::OnSurfaceVariant),
+        }));
+        row->addChild(ui::column(
+            {.align = FlexAlign::Stretch, .gap = Style::spaceXs, .flexGrow = 1.0F},
+            ui::label({
+                .text = title,
+                .fontSize = Style::fontSizeBody,
+                .fontWeight = FontWeight::Medium,
+                .color = colorSpecFromRole(ColorRole::OnSurface),
+                .maxLines = 2,
+            }),
+            ui::label({
+                .text = caption,
+                .fontSize = Style::fontSizeCaption,
+                .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+            })));
+        return row;
+      };
+      auto detectionCard = ui::column({
+          .align = FlexAlign::Stretch,
+          .gap = Style::spaceSm,
+          .fill = colorSpecFromRole(ColorRole::SurfaceContainerLow),
+          .configure = [](Flex& flex) {
+            flex.setPadding(Style::spaceMd, Style::spaceMd, Style::spaceMd, Style::spaceMd);
+            flex.setRadius(Style::radiusMd);
+          },
+      });
+      detectionCard->addChild(detectionRow(
+          m_setupProbe.installed,
+          m_setupProbe.installed ? std::format("MPD is installed on this computer ({})", m_setupProbe.executablePath)
+                                 : "MPD is not installed on this computer",
+          m_setupProbe.installed ? "A local server can be started with: mpd"
+                                 : "No problem — Sirinia can still connect to an MPD server on another machine."));
+      detectionCard->addChild(detectionRow(
+          m_setupProbe.tcpResponds, "MPD answered on localhost:6600",
+          m_setupProbe.tcpResponds ? "Your local server looks ready — just press Connect."
+                                   : "Nothing answered on the default port yet. MPD may not be running, "
+                                     "or your server lives elsewhere."));
+      if (m_setupProbe.socketExists) {
+        detectionCard->addChild(detectionRow(true,
+                                             std::format("Local socket found: {}", m_setupProbe.socketPath),
+                                             "Type this path as the host to use the socket instead of TCP."));
+      }
+      panel->addChild(std::move(detectionCard));
+
+      const auto fieldLabel = [](const char* text) {
+        return ui::label({
+            .text = text,
+            .fontSize = Style::fontSizeBody,
+            .fontWeight = FontWeight::Medium,
+            .color = colorSpecFromRole(ColorRole::OnSurface),
+            .maxLines = 1,
+        });
+      };
+      panel->addChild(std::move(fieldLabel("Host")));
+      panel->addChild(ui::input({
+          .out = &m_setupHostInput,
+          .value = m_setupHost,
+          .placeholder = "localhost — or a socket path like /run/user/1000/mpd/socket",
+          .width = innerWidth,
+          .height = Style::controlHeight,
+          .onChange = [this](const std::string& text) { m_setupHost = text; },
+          .onSubmit = [this](const std::string&) { submitSetupDialog(); },
+      }));
+      auto portPasswordRow = ui::row({.align = FlexAlign::Start, .gap = Style::spaceMd});
+      auto portColumn = ui::column({.align = FlexAlign::Stretch, .gap = Style::spaceXs});
+      portColumn->addChild(std::move(fieldLabel("Port")));
+      portColumn->addChild(ui::input({
+          .out = &m_setupPortInput,
+          .value = m_setupPortText,
+          .placeholder = "6600",
+          .width = 150.0F,
+          .height = Style::controlHeight,
+          .onChange = [this](const std::string& text) { m_setupPortText = text; },
+          .onSubmit = [this](const std::string&) { submitSetupDialog(); },
+      }));
+      portPasswordRow->addChild(std::move(portColumn));
+      auto passwordColumn = ui::column({.align = FlexAlign::Stretch, .gap = Style::spaceXs, .flexGrow = 1.0F});
+      passwordColumn->addChild(std::move(fieldLabel("Password (optional)")));
+      passwordColumn->addChild(ui::input({
+          .out = &m_setupPasswordInput,
+          .value = m_setupPassword,
+          .placeholder = "Leave empty if your server has none",
+          .passwordMode = true,
+          .width = std::max(120.0F, innerWidth - 150.0F - Style::spaceMd),
+          .height = Style::controlHeight,
+          .onChange = [this](const std::string& text) { m_setupPassword = text; },
+          .onSubmit = [this](const std::string&) { submitSetupDialog(); },
+      }));
+      portPasswordRow->addChild(std::move(passwordColumn));
+      panel->addChild(std::move(portPasswordRow));
+
+      panel->addChild(ui::label({
+          .text = "The password is stored unencrypted in Sirinia's settings file. "
+                  "MPD on another machine? Enter its host name or IP address above.",
+          .fontSize = Style::fontSizeCaption,
+          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+      }));
+      if (m_mpdEndpoint.source == MpdEndpointSource::Environment) {
+        panel->addChild(ui::label({
+            .text = "Note: MPD_HOST / MPD_PORT are set in your environment and override the saved "
+                    "values until they are unset.",
+            .fontSize = Style::fontSizeCaption,
+            .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+        }));
+      }
+      if (!m_setupError.empty()) {
+        panel->addChild(ui::label({
+            .text = m_setupError,
+            .fontSize = Style::fontSizeBody,
+            .fontWeight = FontWeight::Medium,
+            .color = colorSpecFromRole(ColorRole::Error),
+            .maxLines = 3,
+        }));
+      }
+
+      auto buttons = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+      buttons->addChild(ui::button({
+          .text = m_setupFirstRun ? "Continue without MPD" : "Cancel",
+          .glyph = "x",
+          .enabled = !m_setupAwaitingConnection,
+          .variant = ButtonVariant::Ghost,
+          .tooltip = m_setupFirstRun ? "Explore the demo library; connect later in Settings → MPD"
+                                     : "Close without changes",
+          .minHeight = Style::controlHeight,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this] { dismissSetupDialog(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      buttons->addChild(ui::box({.height = 1.0F, .flexGrow = 1.0F}));
+      buttons->addChild(ui::button({
+          .text = m_setupAwaitingConnection ? "Connecting…" : "Connect",
+          .glyph = "server",
+          .enabled = !m_setupAwaitingConnection,
+          .variant = ButtonVariant::Primary,
+          .tooltip = "Save this connection and connect now",
+          .minHeight = Style::controlHeight,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this] { submitSetupDialog(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      panel->addChild(std::move(buttons));
+
+      overlay->addChild(std::move(panel));
+      auto overlayArea = ui::inputArea({
+          .width = w,
+          .height = h,
+          .onClick = [this](const InputArea::PointerData&) { dismissSetupDialog(); },
+          .configure = [](InputArea& area) { area.setTabStop(false); },
+      });
+      InputArea* overlayAreaRaw = overlayArea.get();
+      overlayAreaRaw->addChild(std::move(overlay));
+      m_sceneRoot->addChild(std::move(overlayArea));
+      overlayAreaRaw->layout(*m_renderer);
+    }
+
+    if (m_promptOpen) {
+      // Name prompt / destructive confirm modal (playlist create,
+      // rename, save-as, delete/clear/replace confirms). Topmost
+      // overlay: built last, Esc handled first in onKeyboardEvent.
+      const float promptPanelWidth = std::min(440.0F, std::max(320.0F, w - 80.0F));
+      const float promptInnerWidth = promptPanelWidth - 2.0F * Style::spaceLg;
+      auto overlay = ui::column({
+          .align = FlexAlign::Center,
+          .justify = FlexJustify::Center,
+          .fill = scaleAlpha(colorSpecFromRole(ColorRole::Scrim), 0.45F),
+          .width = w,
+          .height = h,
+      });
+      auto panel = ui::column({
+          .align = FlexAlign::Stretch,
+          .gap = Style::spaceMd,
+          .fill = colorSpecFromRole(ColorRole::Surface),
+          .width = promptPanelWidth,
+          .configure = [](Flex& flex) {
+            flex.setPadding(Style::spaceLg, Style::spaceLg, Style::spaceLg, Style::spaceLg);
+            flex.setRadius(Style::radiusLg);
+            flex.setBorder(colorSpecFromRole(ColorRole::OutlineVariant), Style::borderWidth);
+          },
+      });
+      auto promptHeader = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+      promptHeader->addChild(ui::glyph({
+          .glyph = "playlist",
+          .glyphSize = Style::fontSizeTitle,
+          .color = colorSpecFromRole(m_promptConfirm ? ColorRole::Error : ColorRole::Primary),
+      }));
+      promptHeader->addChild(ui::label({
+          .text = m_promptTitle,
+          .fontSize = Style::fontSizeTitle,
+          .fontWeight = FontWeight::SemiBold,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .maxLines = 1,
+          .flexGrow = 1.0F,
+          .configure = [](Label& label) { label.setUseMarkup(false); },
+      }));
+      promptHeader->addChild(ui::button({
+          .glyph = "x",
+          .glyphSize = Style::baseGlyphSize,
+          .controlHeight = 24.0F,
+          .variant = ButtonVariant::Ghost,
+          .tooltip = "Cancel (Esc)",
+          .padding = Style::spaceXs,
+          .width = 24.0F,
+          .onClick = [this] { dismissPrompt(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      panel->addChild(std::move(promptHeader));
+      panel->addChild(ui::label({
+          .text = m_promptCaption,
+          .fontSize = Style::fontSizeBody,
+          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+      }));
+      if (!m_promptConfirm) {
+        panel->addChild(ui::input({
+            .out = &m_promptInput,
+            .value = m_promptInitial,
+            .placeholder = "Playlist name",
+            .width = promptInnerWidth,
+            .height = Style::controlHeight,
+            .onChange = [this](const std::string& text) { m_promptText = text; },
+            .onSubmit = [this](const std::string&) { submitPrompt(); },
+        }));
+      }
+      if (!m_promptError.empty()) {
+        panel->addChild(ui::label({
+            .text = m_promptError,
+            .fontSize = Style::fontSizeBody,
+            .fontWeight = FontWeight::Medium,
+            .color = colorSpecFromRole(ColorRole::Error),
+            .maxLines = 3,
+        }));
+      }
+      auto promptButtons = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+      promptButtons->addChild(ui::button({
+          .text = "Cancel",
+          .glyph = "x",
+          .variant = ButtonVariant::Ghost,
+          .tooltip = "Cancel (Esc)",
+          .minHeight = Style::controlHeight,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this] { dismissPrompt(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      promptButtons->addChild(ui::box({.height = 1.0F, .flexGrow = 1.0F}));
+      promptButtons->addChild(ui::button({
+          .text = m_promptConfirmLabel,
+          .glyph = m_promptConfirm ? "trash" : "check",
+          .variant = m_promptConfirm ? ButtonVariant::Destructive : ButtonVariant::Primary,
+          .tooltip = m_promptConfirmLabel,
+          .minHeight = Style::controlHeight,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this] { submitPrompt(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      panel->addChild(std::move(promptButtons));
+      overlay->addChild(std::move(panel));
+      auto overlayArea = ui::inputArea({
+          .width = w,
+          .height = h,
+          .onClick = [this](const InputArea::PointerData&) { dismissPrompt(); },
+          .configure = [](InputArea& area) { area.setTabStop(false); },
+      });
+      InputArea* overlayAreaRaw = overlayArea.get();
+      overlayAreaRaw->addChild(std::move(overlay));
+      m_sceneRoot->addChild(std::move(overlayArea));
+      overlayAreaRaw->layout(*m_renderer);
+    }
+
     m_inputDispatcher.setTextInputContext(
         m_surface != nullptr ? m_surface->wlSurface() : nullptr, m_wayland.textInputService());
     m_inputDispatcher.setCursorShapeCallback([this](std::uint32_t serial, std::uint32_t shape) {
@@ -5146,6 +5686,18 @@ namespace mpdplayer {
       m_settingsDialogJustOpened = false;
       if (m_settingsSearchInput != nullptr) {
         m_inputDispatcher.setFocus(m_settingsSearchInput->inputArea());
+      }
+    }
+    if (m_setupDialogOpen && m_setupDialogJustOpened) {
+      m_setupDialogJustOpened = false;
+      if (m_setupHostInput != nullptr) {
+        m_inputDispatcher.setFocus(m_setupHostInput->inputArea());
+      }
+    }
+    if (m_promptOpen && m_promptJustOpened) {
+      m_promptJustOpened = false;
+      if (m_promptInput != nullptr) {
+        m_inputDispatcher.setFocus(m_promptInput->inputArea());
       }
     }
   }

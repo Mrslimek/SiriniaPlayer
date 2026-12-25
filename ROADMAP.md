@@ -73,25 +73,42 @@ Delayed = deliberately postponed · Planned = not yet implemented.
   shuffle / consume / volume-hover-popup / Queue toggle), state synced
   from MPD including changes by other clients.
 
-## Phase 4. Playlists — Partial (management delayed)
+## Phase 4. Playlists — Done (including management)
 
-Done: list playlists, open/browse, Play (replace queue), per-track Play
-inside a playlist.
+Done: list playlists (list/grid), open/browse detail, Play (replace
+queue), per-track Play inside a playlist, add playlist to queue.
 
-Delayed: create/rename/delete playlists, add/remove tracks, save queue
-as playlist. Playlist *management* is out of scope for the minimal
-Play-centric workflow for now.
+Management (server-side stored playlists, so changes are visible to
+every connected client): create (empty, or create-and-add), rename,
+delete, add tracks (track/album/artist/folder menus), remove tracks
+(menu + Delete key), reorder (Alt+arrows / grip drag), clear, save queue as
+playlist (create/append/replace). Dead entries (files replaced since
+the playlist was made) are flagged against library membership.
+External changes sync live through an `idle stored_playlist`
+subscription, backed by targeted metadata reconciliation
+(names/Last-Modified/`playlistlength` counts; failed mutations are
+reported in the UI).
+
+Discussable / deferred (decided 2026-12-25):
+- Bulk remove via multi-selection — needs multi-selection everywhere;
+  separate project, "some other time".
+- Save search results / filtered view as a playlist — no other client
+  found with this feature; forgotten for now, revisit if a use case
+  appears.
+- Duplicate/copy a playlist — not a native MPD command (would be
+  load + save under a new name); ignored for now.
+- Large-playlist paging / server-side search (`listplaylistinfo`
+  ranges, `searchplaylist` windows) — deferred optimization; loading
+  and filtering locally is fine at current library scale.
 
 ## Phase 5. Settings — Partial
 
 Done: Settings page with connection status/server/MPD version, library
 rescan with progress state, audio-output enable/disable, configurable
-persisted keybindings, Deezer network toggle.
-
-Planned: GUI editing of MPD connection settings (host/port/password).
-Those currently come from `MPD_HOST`/`MPD_PORT`/`MPD_PASSWORD` env or
-defaults. A technical task (where settings live, precedence over env,
-when changes apply) is needed before implementing.
+persisted keybindings, Deezer network toggle. GUI editing of the MPD
+connection (host/port/password/socket) is done too: a first-launch
+setup dialog probes the local machine, persists `mpd.*` settings, and
+reconnects live (precedence: environment > saved > localhost:6600).
 
 ## Phase 6. Search — Done
 

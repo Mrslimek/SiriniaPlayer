@@ -2,14 +2,17 @@
 
 #include "core/deferred_call.h"
 #include "core/log.h"
+#include "mpd/mpd_endpoint.hpp"
 
 #include <mpd/client.h>
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <cstdlib>
 #include <fstream>
 #include <random>
+#include <sys/socket.h>
 #include <unordered_set>
 #include <utility>
 
@@ -19,24 +22,67 @@ namespace mpdplayer {
     constexpr Logger kLog("mpd-worker");
   }
 
-  MpdWorker::MpdWorker() {
-    if (const char* host = std::getenv("MPD_HOST"); host != nullptr && host[0] != '\0') {
-      m_host = host;
-    }
-    if (const char* port = std::getenv("MPD_PORT"); port != nullptr && port[0] != '\0') {
-      m_port = static_cast<unsigned>(std::strtoul(port, nullptr, 10));
-      if (m_port == 0) {
-        m_port = 6600;
-      }
-    }
-    if (const char* password = std::getenv("MPD_PASSWORD"); password != nullptr) {
-      m_password = password;
+  bool MpdWorker::isPlaylistMutation(JobKind kind) {
+    switch (kind) {
+    case JobKind::CreatePlaylist:
+    case JobKind::DeletePlaylist:
+    case JobKind::RenamePlaylist:
+    case JobKind::AddTracksToPlaylist:
+    case JobKind::AddFolderToPlaylist:
+    case JobKind::RemovePlaylistTracks:
+    case JobKind::MovePlaylistTrack:
+    case JobKind::ClearPlaylist:
+    case JobKind::SaveQueueAsPlaylist:
+      return true;
+    default:
+      return false;
     }
   }
+
+  const char* MpdWorker::playlistOperationLabel(JobKind kind) {
+    switch (kind) {
+    case JobKind::CreatePlaylist:
+      return "Create playlist";
+    case JobKind::DeletePlaylist:
+      return "Delete playlist";
+    case JobKind::RenamePlaylist:
+      return "Rename playlist";
+    case JobKind::AddTracksToPlaylist:
+    case JobKind::AddFolderToPlaylist:
+      return "Add tracks to playlist";
+    case JobKind::RemovePlaylistTracks:
+      return "Remove tracks from playlist";
+    case JobKind::MovePlaylistTrack:
+      return "Move track in playlist";
+    case JobKind::ClearPlaylist:
+      return "Clear playlist";
+    case JobKind::SaveQueueAsPlaylist:
+      return "Save queue as playlist";
+    default:
+      return "Playlist operation";
+    }
+  }
+
+  MpdWorker::MpdWorker() = default;
 
   MpdWorker::~MpdWorker() { stop(); }
 
   void MpdWorker::setUpdateCallback(UpdateCallback callback) { m_onUpdate = std::move(callback); }
+
+  void MpdWorker::configureEndpoint(std::string host, unsigned port, std::string password) {
+    {
+      std::scoped_lock lock(m_endpointMutex);
+      m_host = std::move(host);
+      m_port = port;
+      m_password = std::move(password);
+    }
+    m_endpointGeneration.fetch_add(1);
+  }
+
+  void MpdWorker::requestReconnect(std::string host, unsigned port, std::string password) {
+    // Job fields: uri = host, name = password, a = port.
+    enqueue(Job{.kind = JobKind::Reconnect, .uri = std::move(host), .name = std::move(password), .a = static_cast<int>(port)});
+  }
 
   void MpdWorker::start() {
     if (m_running.load()) {
@@ -44,6 +90,7 @@ namespace mpdplayer {
     }
     m_running.store(true);
     m_thread = std::thread([this] { threadLoop(); });
+    m_idleThread = std::thread([this] { idleLoop(); });
   }
 
   void MpdWorker::stop() {
@@ -52,8 +99,14 @@ namespace mpdplayer {
       m_running.store(false);
     }
     m_queueCv.notify_all();
+    m_endpointGeneration.fetch_add(1);
+    interruptIdle();
+    m_idleCv.notify_all();
     if (m_thread.joinable()) {
       m_thread.join();
+    }
+    if (m_idleThread.joinable()) {
+      m_idleThread.join();
     }
     m_client.disconnect();
     m_connected = false;
@@ -77,6 +130,20 @@ namespace mpdplayer {
       return;
     }
     enqueue(Job{.kind = JobKind::Refresh});
+  }
+
+  void MpdWorker::requestPlaylistSync(bool eventTriggered) {
+    if (eventTriggered) {
+      // Idle events are never coalesced away: a same-second reorder
+      // can leave the metadata signature unchanged, and the UI needs
+      // the event flag to reload the open detail anyway.
+      enqueue(Job{.kind = JobKind::SyncPlaylists, .a = 1});
+      return;
+    }
+    if (m_playlistSyncQueued.exchange(true)) {
+      return;
+    }
+    enqueue(Job{.kind = JobKind::SyncPlaylists, .a = 0});
   }
 
   void MpdWorker::togglePause() { enqueue(Job{.kind = JobKind::Toggle}); }
@@ -116,6 +183,28 @@ namespace mpdplayer {
     enqueue(Job{.kind = JobKind::ReplaceNoPlay, .uris = std::move(uris)});
   }
   void MpdWorker::playPlaylist(const std::string& name) { enqueue(Job{.kind = JobKind::PlayPlaylist, .name = name}); }
+  void MpdWorker::createPlaylist(const std::string& name) { enqueue(Job{.kind = JobKind::CreatePlaylist, .name = name}); }
+  void MpdWorker::deletePlaylist(const std::string& name) { enqueue(Job{.kind = JobKind::DeletePlaylist, .name = name}); }
+  void MpdWorker::renamePlaylist(const std::string& from, const std::string& to) {
+    // Job fields: uri = old name, name = new name.
+    enqueue(Job{.kind = JobKind::RenamePlaylist, .uri = from, .name = to});
+  }
+  void MpdWorker::addTracksToPlaylist(const std::string& name, std::vector<std::string> uris) {
+    enqueue(Job{.kind = JobKind::AddTracksToPlaylist, .name = name, .uris = std::move(uris)});
+  }
+  void MpdWorker::addFolderToPlaylist(const std::string& name, const std::string& path) {
+    enqueue(Job{.kind = JobKind::AddFolderToPlaylist, .uri = path, .name = name});
+  }
+  void MpdWorker::removePlaylistTracks(const std::string& name, std::vector<int> positions) {
+    enqueue(Job{.kind = JobKind::RemovePlaylistTracks, .name = name, .positions = std::move(positions)});
+  }
+  void MpdWorker::movePlaylistTrack(const std::string& name, int from, int to) {
+    enqueue(Job{.kind = JobKind::MovePlaylistTrack, .name = name, .a = from, .b = to});
+  }
+  void MpdWorker::clearPlaylist(const std::string& name) { enqueue(Job{.kind = JobKind::ClearPlaylist, .name = name}); }
+  void MpdWorker::saveQueueAsPlaylist(const std::string& name, int mode) {
+    enqueue(Job{.kind = JobKind::SaveQueueAsPlaylist, .name = name, .a = mode});
+  }
   void MpdWorker::loadPlaylistTracks(const std::string& name) {
     enqueue(Job{.kind = JobKind::LoadPlaylistTracks, .name = name});
   }
@@ -146,8 +235,94 @@ namespace mpdplayer {
       if (job.kind == JobKind::Refresh) {
         m_refreshQueued.store(false);
       }
+      if (job.kind == JobKind::SyncPlaylists) {
+        m_playlistSyncQueued.store(false);
+      }
       execute(job);
     }
+  }
+
+  void MpdWorker::interruptIdle() {
+    const int fd = m_idleFd.load();
+    if (fd >= 0) {
+      (void)::shutdown(fd, SHUT_RDWR);
+    }
+  }
+
+  void MpdWorker::idleLoop() {
+    // Dedicated connection subscribed to stored-playlist changes.
+    // The command connection stays on the job thread; this thread
+    // only enqueues SyncPlaylists jobs (event-triggered) and never
+    // touches m_client. Endpoint changes bump the generation and
+    // shut down the idle socket to wake a blocked recv.
+    MpdClient client;
+    const auto waitInterruptible = [this](std::chrono::milliseconds duration, std::uint64_t generation) {
+      std::unique_lock lock(m_endpointMutex);
+      m_idleCv.wait_for(lock, duration, [this, generation] {
+        return !m_running.load() || m_endpointGeneration.load() != generation;
+      });
+    };
+    while (m_running.load()) {
+      std::string host;
+      unsigned port = 6600;
+      std::string password;
+      std::uint64_t generation = 0;
+      {
+        std::scoped_lock lock(m_endpointMutex);
+        host = m_host;
+        port = m_port;
+        password = m_password;
+        generation = m_endpointGeneration.load();
+      }
+      std::string error;
+      if (!client.connect(host, port, password, 2500, error)) {
+        m_idleFd.store(-1);
+        client.disconnect();
+        waitInterruptible(std::chrono::seconds(5), generation);
+        continue;
+      }
+      m_idleFd.store(client.socketFd());
+      while (m_running.load() && m_endpointGeneration.load() == generation) {
+        std::string idleError;
+        if (!client.sendIdleStoredPlaylist(idleError)) {
+          break;
+        }
+        const unsigned mask = client.recvIdle();
+        if (!m_running.load() || m_endpointGeneration.load() != generation) {
+          break;
+        }
+        if ((mask & MPD_IDLE_STORED_PLAYLIST) != 0) {
+          enqueue(Job{.kind = JobKind::SyncPlaylists, .a = 1});
+        }
+        if (mask == 0) {
+          break;
+        }
+      }
+      m_idleFd.store(-1);
+      client.disconnect();
+      if (m_running.load() && m_endpointGeneration.load() == generation) {
+        waitInterruptible(std::chrono::seconds(1), generation);
+      }
+    }
+    m_idleFd.store(-1);
+  }
+
+  void MpdWorker::postPlaylistMetadata(std::vector<PlaylistInfo> infos, bool eventTriggered) {
+    WorkerUpdate update;
+    update.kind = WorkerUpdate::Kind::PlaylistMetadata;
+    update.playlistInfos = std::move(infos);
+    update.playlistEvent = eventTriggered;
+    post(std::move(update));
+  }
+
+  void MpdWorker::postPlaylistOperation(const Job& job, bool ok, const std::string& error) {
+    WorkerUpdate update;
+    update.kind = WorkerUpdate::Kind::PlaylistOperation;
+    update.operationOk = ok;
+    update.operationLabel = playlistOperationLabel(job.kind);
+    update.operationPlaylist = job.kind == JobKind::RenamePlaylist ? job.uri : job.name;
+    update.operationError = ok ? std::string{} : (error.empty() ? std::string{"MPD command failed"} : error);
+    post(std::move(update));
   }
 
   void MpdWorker::post(WorkerUpdate update) {
@@ -166,12 +341,21 @@ namespace mpdplayer {
     }
     m_client.disconnect();
     m_connected = false;
-    if (m_client.connect(m_host, m_port, m_password, 2500, error)) {
+    std::string host;
+    unsigned port = 6600;
+    std::string password;
+    {
+      std::scoped_lock lock(m_endpointMutex);
+      host = m_host;
+      port = m_port;
+      password = m_password;
+    }
+    if (m_client.connect(host, port, password, 2500, error)) {
       m_connected = true;
       m_mock = false;
       m_lastError.clear();
       if (!m_loggedConnect) {
-        kLog.info("connected to MPD at {}:{}", m_host, m_port);
+        kLog.info("connected to MPD at {}", displayMpdEndpoint(host, port));
         m_loggedConnect = true;
       }
       return true;
@@ -301,6 +485,51 @@ namespace mpdplayer {
       return;
     }
 
+    if (job.kind == JobKind::Reconnect) {
+      // Switch endpoints in place (setup dialog / connection change):
+      // drop the old session, then connect to the new endpoint. On
+      // failure fall back to the mock library like Load does, but post
+      // a ConnectionResult first so the dialog can report the error
+      // instead of silently landing in mock mode.
+      {
+        std::scoped_lock lock(m_endpointMutex);
+        m_host = job.uri;
+        m_port = job.a > 0 ? static_cast<unsigned>(job.a) : 0;
+        m_password = job.name;
+      }
+      m_endpointGeneration.fetch_add(1);
+      interruptIdle();
+      m_idleCv.notify_all();
+      m_client.disconnect();
+      m_connected = false;
+      m_loggedConnect = false;
+      WorkerUpdate result;
+      result.kind = WorkerUpdate::Kind::ConnectionResult;
+      result.connectionHost = m_host;
+      result.connectionPort = m_port;
+      if (ensureRealConnection(error)) {
+        result.connectionOk = true;
+        post(result);
+        postLibrary();
+        postPlayback();
+      } else {
+        kLog.warn("reconnect to {} failed ({}), falling back to mock library", displayMpdEndpoint(m_host, m_port),
+                  error);
+        if (!m_mockReady) {
+          initMock();
+        }
+        m_mock = true;
+        m_connected = false;
+        m_lastError = error;
+        result.connectionOk = false;
+        result.connectionError = error;
+        post(result);
+        postLibrary();
+        mockPostPlayback();
+      }
+      return;
+    }
+
     if (job.kind == JobKind::FetchArtwork) {
       if (m_mock || !m_connected) {
         return;
@@ -363,6 +592,35 @@ namespace mpdplayer {
       return;
     }
 
+    if (job.kind == JobKind::SyncPlaylists) {
+      // Targeted stored-playlist metadata refresh for cross-client
+      // sync (idle-triggered or periodic reconciliation). Mock mode
+      // just echoes its store; real mode skips silently while
+      // disconnected (the Refresh/reconnect paths own recovery).
+      if (m_mock) {
+        mockSyncPlaylistInfos();
+        postPlaylistMetadata(m_mockLibrary.playlists, job.a != 0);
+        return;
+      }
+      if (!m_connected) {
+        return;
+      }
+      if (m_client.hasError()) {
+        std::string reconnectError;
+        if (!ensureRealConnection(reconnectError)) {
+          return;
+        }
+      }
+      std::vector<PlaylistInfo> infos;
+      std::string syncError;
+      if (m_client.fetchPlaylistsMetadata(infos, syncError)) {
+        postPlaylistMetadata(std::move(infos), job.a != 0);
+      } else {
+        kLog.debug("playlist sync failed: {}", syncError);
+      }
+      return;
+    }
+
     // Everything below needs a live session (real or mock).
     if (!m_mock && !ensureRealConnection(error)) {
       markDisconnected(error);
@@ -378,10 +636,15 @@ namespace mpdplayer {
         outputsUpdate.outputsOk = false;
         post(std::move(outputsUpdate));
       }
+      if (isPlaylistMutation(job.kind)) {
+        postPlaylistOperation(job, false, error);
+      }
       return;
     }
 
     if (m_mock) {
+      bool mutationOk = true;
+      std::string mutationError;
       switch (job.kind) {
       case JobKind::Toggle:
         m_mockPlaying = !m_mockPlaying;
@@ -546,6 +809,169 @@ namespace mpdplayer {
         }
         break;
       }
+      case JobKind::CreatePlaylist: {
+        if (mockPlaylistStore(job.name) != nullptr) {
+          mutationOk = false;
+          mutationError = std::format("Playlist '{}' already exists", job.name);
+        } else {
+          m_mockPlaylists.emplace_back(job.name, std::vector<Track>{});
+          mockSyncPlaylistInfos();
+          postLibrary();
+        }
+        break;
+      }
+      case JobKind::DeletePlaylist: {
+        const bool existed = mockPlaylistStore(job.name) != nullptr;
+        std::erase_if(m_mockPlaylists, [&job](const auto& entry) { return entry.first == job.name; });
+        mockSyncPlaylistInfos();
+        postLibrary();
+        if (!existed) {
+          mutationOk = false;
+          mutationError = std::format("No such playlist '{}'", job.name);
+        }
+        break;
+      }
+      case JobKind::RenamePlaylist: {
+        bool found = false;
+        bool targetExists = false;
+        for (const auto& entry : m_mockPlaylists) {
+          if (entry.first == job.uri) {
+            found = true;
+          }
+          if (entry.first == job.name) {
+            targetExists = true;
+          }
+        }
+        if (!found) {
+          mutationOk = false;
+          mutationError = std::format("No such playlist '{}'", job.uri);
+        } else if (targetExists) {
+          mutationOk = false;
+          mutationError = std::format("Playlist '{}' already exists", job.name);
+        } else {
+          for (auto& entry : m_mockPlaylists) {
+            if (entry.first == job.uri) {
+              entry.first = job.name;
+            }
+          }
+          mockSyncPlaylistInfos();
+          postLibrary();
+        }
+        break;
+      }
+      case JobKind::AddTracksToPlaylist: {
+        if (mockPlaylistStore(job.name) == nullptr) {
+          m_mockPlaylists.emplace_back(job.name, std::vector<Track>{});
+        }
+        if (std::vector<Track>* store = mockPlaylistStore(job.name)) {
+          int added = 0;
+          for (const std::string& uri : job.uris) {
+            if (const auto track = findMockTrack(uri)) {
+              store->push_back(*track);
+              ++added;
+            }
+          }
+          if (added == 0 && !job.uris.empty()) {
+            mutationOk = false;
+            mutationError = "No playable tracks could be added";
+          }
+          mockSyncPlaylistInfos();
+          postLibrary();
+        } else {
+          mutationOk = false;
+          mutationError = std::format("No such playlist '{}'", job.name);
+        }
+        break;
+      }
+      case JobKind::AddFolderToPlaylist: {
+        std::vector<Track> tracks;
+        if (mockFolderTracks(job.uri, tracks)) {
+          if (mockPlaylistStore(job.name) == nullptr) {
+            m_mockPlaylists.emplace_back(job.name, std::vector<Track>{});
+          }
+          if (std::vector<Track>* store = mockPlaylistStore(job.name)) {
+            store->insert(store->end(), tracks.begin(), tracks.end());
+          }
+          mockSyncPlaylistInfos();
+          postLibrary();
+        } else {
+          mutationOk = false;
+          mutationError = std::format("No such folder '{}'", job.uri.empty() ? std::string{"<root>"} : job.uri);
+        }
+        break;
+      }
+      case JobKind::RemovePlaylistTracks: {
+        if (std::vector<Track>* store = mockPlaylistStore(job.name)) {
+          std::vector<int> positions = job.positions;
+          std::ranges::sort(positions, std::greater{});
+          int removed = 0;
+          for (const int pos : positions) {
+            if (pos >= 0 && pos < static_cast<int>(store->size())) {
+              store->erase(store->begin() + pos);
+              ++removed;
+            }
+          }
+          if (removed == 0 && !job.positions.empty()) {
+            mutationOk = false;
+            mutationError = "Invalid playlist position";
+          }
+          postLibrary();
+        } else {
+          mutationOk = false;
+          mutationError = std::format("No such playlist '{}'", job.name);
+        }
+        break;
+      }
+      case JobKind::MovePlaylistTrack: {
+        if (std::vector<Track>* store = mockPlaylistStore(job.name)) {
+          if (job.a >= 0 && job.a < static_cast<int>(store->size()) && job.b >= 0 &&
+              job.b < static_cast<int>(store->size()) && job.a != job.b) {
+            Track moving = (*store)[static_cast<std::size_t>(job.a)];
+            store->erase(store->begin() + job.a);
+            store->insert(store->begin() + job.b, std::move(moving));
+          } else if (job.a != job.b) {
+            mutationOk = false;
+            mutationError = "Invalid playlist position";
+          }
+          postLibrary();
+        } else {
+          mutationOk = false;
+          mutationError = std::format("No such playlist '{}'", job.name);
+        }
+        break;
+      }
+      case JobKind::ClearPlaylist: {
+        if (std::vector<Track>* store = mockPlaylistStore(job.name)) {
+          store->clear();
+          postLibrary();
+        } else {
+          mutationOk = false;
+          mutationError = std::format("No such playlist '{}'", job.name);
+        }
+        break;
+      }
+      case JobKind::SaveQueueAsPlaylist: {
+        const bool existed = mockPlaylistStore(job.name) != nullptr;
+        if (job.a == 0 && existed) {
+          mutationOk = false;
+          mutationError = std::format("Playlist '{}' already exists", job.name);
+          break;
+        }
+        if (!existed) {
+          m_mockPlaylists.emplace_back(job.name, std::vector<Track>{});
+        }
+        std::vector<Track>* store = mockPlaylistStore(job.name);
+        if (job.a == 2) {
+          *store = m_mockQueue;
+        } else if (job.a == 1) {
+          store->insert(store->end(), m_mockQueue.begin(), m_mockQueue.end());
+        } else {
+          *store = m_mockQueue;
+        }
+        mockSyncPlaylistInfos();
+        postLibrary();
+        break;
+      }
       case JobKind::LoadPlaylistTracks: {
         WorkerUpdate update;
         update.kind = WorkerUpdate::Kind::PlaylistTracks;
@@ -583,9 +1009,15 @@ namespace mpdplayer {
         break;
       }
       case JobKind::Refresh:
+      case JobKind::SyncPlaylists: // handled above
         break;
+      case JobKind::Reconnect:
+        break; // handled above, never reaches the mock switch
       default:
         break;
+      }
+      if (isPlaylistMutation(job.kind)) {
+        postPlaylistOperation(job, mutationOk, mutationError);
       }
       mockPostPlayback();
       return;
@@ -719,6 +1151,95 @@ namespace mpdplayer {
     case JobKind::PlayPlaylist:
       ok = m_client.clearQueue(error) && m_client.loadPlaylist(job.name, error) && m_client.playPos(0, error);
       break;
+    case JobKind::CreatePlaylist: {
+      if (m_client.playlistExists(job.name)) {
+        ok = false;
+        error = std::format("Playlist '{}' already exists", job.name);
+        break;
+      }
+      // No "create empty playlist" command: with an empty queue,
+      // `save NAME create` writes an empty playlist; otherwise add
+      // the first queued track and delete it again (playlistadd
+      // creates the playlist; the queue itself is untouched).
+      PlaybackSnapshot snapshot;
+      std::string fetchError;
+      if (!m_client.fetchPlayback(snapshot, fetchError)) {
+        ok = false;
+        error = fetchError;
+        break;
+      }
+      if (snapshot.queue.empty()) {
+        ok = m_client.saveQueueAsPlaylist(job.name, 0, error);
+      } else {
+        ok = m_client.addToPlaylist(job.name, snapshot.queue.front().uri, error) &&
+            m_client.deleteFromPlaylist(job.name, 0, error);
+      }
+      break;
+    }
+    case JobKind::DeletePlaylist:
+      ok = m_client.deletePlaylist(job.name, error);
+      break;
+    case JobKind::RenamePlaylist:
+      ok = m_client.renamePlaylist(job.uri, job.name, error);
+      break;
+    case JobKind::AddTracksToPlaylist: {
+      int added = 0;
+      std::string lastError;
+      for (const std::string& uri : job.uris) {
+        if (m_client.addToPlaylist(job.name, uri, lastError)) {
+          ++added;
+        }
+      }
+      ok = added > 0 || job.uris.empty();
+      if (!ok) {
+        error = lastError;
+      }
+      break;
+    }
+    case JobKind::AddFolderToPlaylist: {
+      std::vector<std::string> uris;
+      ok = resolveFolderTracks(job.uri, uris, error);
+      if (ok) {
+        int added = 0;
+        std::string lastError;
+        for (const std::string& uri : uris) {
+          if (m_client.addToPlaylist(job.name, uri, lastError)) {
+            ++added;
+          }
+        }
+        ok = added > 0 || uris.empty();
+        if (!ok) {
+          error = lastError;
+        }
+      }
+      break;
+    }
+    case JobKind::RemovePlaylistTracks: {
+      std::vector<int> positions = job.positions;
+      std::ranges::sort(positions, std::greater{});
+      int removed = 0;
+      std::string lastError;
+      for (const int pos : positions) {
+        if (pos >= 0 && m_client.deleteFromPlaylist(job.name, static_cast<unsigned>(pos), lastError)) {
+          ++removed;
+        }
+      }
+      ok = removed > 0 || job.positions.empty();
+      if (!ok) {
+        error = lastError;
+      }
+      break;
+    }
+    case JobKind::MovePlaylistTrack:
+      ok = job.a >= 0 && job.b >= 0 &&
+          m_client.moveInPlaylist(job.name, static_cast<unsigned>(job.a), static_cast<unsigned>(job.b), error);
+      break;
+    case JobKind::ClearPlaylist:
+      ok = m_client.clearPlaylist(job.name, error);
+      break;
+    case JobKind::SaveQueueAsPlaylist:
+      ok = m_client.saveQueueAsPlaylist(job.name, job.a, error);
+      break;
     case JobKind::LoadPlaylistTracks: {
       WorkerUpdate update;
       update.kind = WorkerUpdate::Kind::PlaylistTracks;
@@ -760,10 +1281,32 @@ namespace mpdplayer {
     case JobKind::Refresh:
     case JobKind::Load:
     case JobKind::FetchArtwork:
+    case JobKind::SyncPlaylists: // handled above
+    case JobKind::Reconnect:     // handled above
       break;
     }
     if (!ok) {
       kLog.warn("MPD command failed: {}", error);
+    }
+    if (isPlaylistMutation(job.kind)) {
+      postPlaylistOperation(job, ok, error);
+    }
+    // Playlist mutations change server-side state other views show:
+    // refresh the library (names +, via the app, the open detail).
+    switch (job.kind) {
+    case JobKind::CreatePlaylist:
+    case JobKind::DeletePlaylist:
+    case JobKind::RenamePlaylist:
+    case JobKind::AddTracksToPlaylist:
+    case JobKind::AddFolderToPlaylist:
+    case JobKind::RemovePlaylistTracks:
+    case JobKind::MovePlaylistTrack:
+    case JobKind::ClearPlaylist:
+    case JobKind::SaveQueueAsPlaylist:
+      postLibrary();
+      break;
+    default:
+      break;
     }
     postPlayback();
   }
@@ -904,6 +1447,11 @@ namespace mpdplayer {
     m_mockLibrary.allTracks = all;
     m_mockLibrary.albums = groupTracksIntoAlbums(all);
     m_mockLibrary.playlists = {PlaylistInfo{.name = "Favorites"}, PlaylistInfo{.name = "Morning Drive"}};
+    m_mockPlaylists = {
+        {"Favorites", {all[1], all[3]}},
+        {"Morning Drive", {all[10], all[6]}},
+    };
+    mockSyncPlaylistInfos();
     m_mockQueue = {all[0], all[1], all[2]};
     m_mockPos = 0;
     m_mockPlaying = false;
@@ -1006,20 +1554,30 @@ namespace mpdplayer {
       return false;
     }
     out.clear();
-    if (name == "Favorites") {
-      for (const char* uri : {"mock://neon-coast/02-afterglow", "mock://the-ferns/01-petal"}) {
-        if (auto track = findMockTrack(uri)) {
-          out.push_back(*track);
-        }
-      }
-    } else if (name == "Morning Drive") {
-      for (const char* uri : {"mock://mono-avenue/01-dashboard", "mock://june-carpenter/01-folded-corners"}) {
-        if (auto track = findMockTrack(uri)) {
-          out.push_back(*track);
-        }
+    for (const auto& [playlistName, tracks] : m_mockPlaylists) {
+      if (playlistName == name) {
+        out = tracks;
+        return true;
       }
     }
     return true;
+  }
+
+  void MpdWorker::mockSyncPlaylistInfos() {
+    m_mockLibrary.playlists.clear();
+    for (const auto& [name, tracks] : m_mockPlaylists) {
+      m_mockLibrary.playlists.push_back(
+          PlaylistInfo{.name = name, .trackCount = static_cast<int>(tracks.size())});
+    }
+  }
+
+  std::vector<Track>* MpdWorker::mockPlaylistStore(const std::string& name) {
+    for (auto& [playlistName, tracks] : m_mockPlaylists) {
+      if (playlistName == name) {
+        return &tracks;
+      }
+    }
+    return nullptr;
   }
 
   bool MpdWorker::mockFolderListing(const std::string& path, FolderListing& out) const {

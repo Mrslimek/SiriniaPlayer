@@ -24,6 +24,10 @@ namespace mpdplayer {
     double durationSeconds = 0.0;
     int pos = -1;
     int id = -1;
+    // Playlist entries only: the URI is not in the server's library
+    // (file replaced/deleted since the playlist was made). Set by
+    // markMissingPlaylistTracks; never set for stream URIs.
+    bool missing = false;
 
     [[nodiscard]] std::string displayArtist() const {
       return !albumArtist.empty() ? albumArtist : artist;
@@ -48,6 +52,8 @@ namespace mpdplayer {
 
   struct PlaylistInfo {
     std::string name;
+    std::string lastModified; // ISO-8601 from listplaylists, may be empty
+    int trackCount = -1; // entries in the playlist; -1 = unknown
   };
 
   // One column of the Tracks details view (Luciole-style list columns).
@@ -118,7 +124,17 @@ namespace mpdplayer {
   };
 
   struct WorkerUpdate {
-    enum class Kind : std::uint8_t { Library, Playback, Artwork, PlaylistTracks, FolderListingUpdate, OutputsUpdate };
+    enum class Kind : std::uint8_t {
+      Library,
+      Playback,
+      Artwork,
+      PlaylistTracks,
+      PlaylistMetadata,
+      PlaylistOperation,
+      FolderListingUpdate,
+      OutputsUpdate,
+      ConnectionResult,
+    };
     Kind kind = Kind::Playback;
     LibrarySnapshot library;
     PlaybackSnapshot playback;
@@ -132,7 +148,30 @@ namespace mpdplayer {
     std::string folderError;
     std::vector<AudioOutputInfo> outputs;
     bool outputsOk = true;
+    // ConnectionResult: outcome of a Reconnect job (setup dialog).
+    bool connectionOk = false;
+    std::string connectionError;
+    std::string connectionHost;
+    unsigned connectionPort = 0;
+    // PlaylistMetadata: targeted stored-playlist list (names,
+    // Last-Modified, counts). playlistEvent is true when the update
+    // was triggered by an MPD idle stored_playlist event (contents
+    // may have changed even when the metadata signature did not,
+    // e.g. a same-second reorder).
+    std::vector<PlaylistInfo> playlistInfos;
+    bool playlistEvent = false;
+    // PlaylistOperation: outcome of a stored-playlist mutation job.
+    bool operationOk = false;
+    std::string operationLabel;
+    std::string operationPlaylist;
+    std::string operationError;
   };
+
+  // Flag playlist entries whose URI is absent from the library
+  // (the database is the server's view of existing files, local or
+  // remote). Stream URIs (`://`) are exempt. An empty library means
+  // "unknown" — nothing is flagged.
+  void markMissingPlaylistTracks(std::vector<Track>& playlistTracks, const std::vector<Track>& libraryTracks);
 
   [[nodiscard]] std::string albumKeyForTrack(const Track& track);
   [[nodiscard]] std::vector<Album> groupTracksIntoAlbums(const std::vector<Track>& tracks);
@@ -169,5 +208,6 @@ namespace mpdplayer {
   void sortTrackList(std::vector<Track>& tracks, const SortSpec& spec);
   void sortAlbumPtrs(std::vector<const Album*>& albums, const SortSpec& spec);
   void sortArtistList(std::vector<ArtistInfo>& artists, const SortSpec& spec);
+  void sortPlaylistList(std::vector<PlaylistInfo>& playlists, const SortSpec& spec);
 
 } // namespace mpdplayer

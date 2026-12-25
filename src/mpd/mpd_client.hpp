@@ -26,6 +26,12 @@ namespace mpdplayer {
     [[nodiscard]] bool hasError() const;
 
     bool fetchLibrary(LibrarySnapshot& out, std::string& error);
+    // Targeted stored-playlist metadata for list/sync refreshes:
+    // names + Last-Modified + entry counts via `playlistlength`
+    // (no per-playlist song downloads). Individual count failures
+    // leave trackCount at -1; returns false only when the playlist
+    // list itself cannot be read.
+    bool fetchPlaylistsMetadata(std::vector<PlaylistInfo>& out, std::string& error);
     bool fetchPlayback(PlaybackSnapshot& out, std::string& error);
     bool fetchPlaylistTracks(const std::string& name, std::vector<Track>& out, std::string& error);
     // One `lsinfo` level: immediate subfolders + songs directly in `path`.
@@ -61,10 +67,29 @@ namespace mpdplayer {
     bool deletePos(unsigned pos, std::string& error);
     bool movePos(unsigned from, unsigned to, std::string& error);
     bool loadPlaylist(const std::string& name, std::string& error);
+    // Stored-playlist management (server-side, shared across clients).
+    // Positions are indexes within the playlist itself.
+    bool addToPlaylist(const std::string& name, const std::string& uri, std::string& error);
+    bool deleteFromPlaylist(const std::string& name, unsigned pos, std::string& error);
+    bool moveInPlaylist(const std::string& name, unsigned from, unsigned to, std::string& error);
+    bool clearPlaylist(const std::string& name, std::string& error);
+    bool deletePlaylist(const std::string& name, std::string& error);
+    bool renamePlaylist(const std::string& from, const std::string& to, std::string& error);
+    // mode: 0 = create (fail if exists), 1 = append queue, 2 = replace contents.
+    bool saveQueueAsPlaylist(const std::string& name, int mode, std::string& error);
+    [[nodiscard]] bool playlistExists(const std::string& name);
+
+    // Idle subscription (dedicated connection, worker idle thread):
+    // block in recvIdle() until a stored playlist changes.
+    bool sendIdleStoredPlaylist(std::string& error);
+    // Event mask, or 0 on error/interrupt. Blocks until MPD answers.
+    [[nodiscard]] unsigned recvIdle();
+    [[nodiscard]] int socketFd() const;
 
   private:
     [[nodiscard]] std::string errorMessage() const;
     bool ensureOk(std::string& error);
+    bool fetchPlaylistLength(const std::string& name, int& songs, std::string& error);
     bool fetchPicture(const std::string& uri, bool embedded, std::vector<std::uint8_t>& out, std::string& error);
 
     mpd_connection* m_connection = nullptr;

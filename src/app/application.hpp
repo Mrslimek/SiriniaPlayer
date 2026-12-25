@@ -4,6 +4,7 @@
 #include "models/models.hpp"
 #include "metadata/artist_artwork.hpp"
 #include "theme/noctalia_palette.hpp"
+#include "mpd/mpd_endpoint.hpp"
 #include "mpd/mpd_worker.hpp"
 #include "render/animation/animation_manager.h"
 #include "render/core/async_texture_cache.h"
@@ -130,6 +131,24 @@ namespace mpdplayer {
     void addArtistToQueue(const std::string& name);
     void addPlaylistToQueue(const std::string& name);
     void addFolderToQueue(const std::string& path);
+    // Stored-playlist management (server-side; changes are visible to
+    // every client connected to the same MPD server).
+    void createPlaylist(const std::string& name);
+    void deletePlaylist(const std::string& name);
+    void renamePlaylist(const std::string& from, const std::string& to);
+    void addTracksToPlaylist(const std::string& name, const std::vector<std::string>& uris);
+    void addFolderToPlaylist(const std::string& name, const std::string& path);
+    void clearPlaylist(const std::string& name);
+    void removeFromPlaylist(const std::string& name, int position);
+    void moveInPlaylist(const std::string& name, int from, int to);
+    // Save the server queue as a playlist: mode 0 create, 1 append, 2 replace.
+    void saveQueueAsPlaylist(const std::string& name, int mode);
+    // Name-prompt modal entries (new / rename / save-as / confirms).
+    void promptNewPlaylist();
+    void promptRenamePlaylist(const std::string& name);
+    void promptSaveQueueAsNew();
+    void promptConfirmDeletePlaylist(const std::string& name);
+    void promptConfirmClearPlaylist(const std::string& name);
     void setNavPageHidden(Page page, bool hidden);
     // System icon-theme lookup (folder icons etc., Luciole-style).
     [[nodiscard]] const std::string& themeIconPath(const std::string& name, int targetSize);
@@ -224,6 +243,13 @@ namespace mpdplayer {
     void clearSettingsSearch();
     void openSettingsDialog();
     void closeSettingsDialog();
+    // First-launch MPD setup dialog (also reused as the connection
+    // editor from Settings): detects a local MPD first, then collects
+    // host/port/password or a socket path and reconnects live.
+    void openSetupDialog(bool firstRun);
+    void dismissSetupDialog();
+    void submitSetupDialog();
+    [[nodiscard]] ResolvedMpdEndpoint resolveEffectiveMpdEndpoint() const;
     void initMpris();
     void goToPage(Page page);
     void toggleQueueView();
@@ -272,6 +298,7 @@ namespace mpdplayer {
     // Rebuild m_visibleQueue from the playback queue + find query
     // (copies keep their real queue position in Track::pos).
     void rebuildVisibleQueue();
+    void rebuildVisiblePlaylistTracks();
     void applyGlobalSearch();
     void rebuildSearchResultsPanel();
     void activateSearchResult(GlobalSearchKind kind, std::size_t index);
@@ -342,6 +369,11 @@ namespace mpdplayer {
     std::uint32_t m_lastWidth = 0;
     std::uint32_t m_lastHeight = 0;
     std::chrono::steady_clock::time_point m_nextRefresh{};
+    std::chrono::steady_clock::time_point m_nextPlaylistSync{};
+    // Last failed stored-playlist mutation, shown in the sidebar
+    // error label for a few seconds (worker PlaylistOperation).
+    std::string m_playlistError;
+    std::chrono::steady_clock::time_point m_playlistErrorDeadline{};
 
     // Library / playback state, mutated only on the UI thread.
     LibrarySnapshot m_library;
@@ -360,6 +392,11 @@ namespace mpdplayer {
     std::string m_selectedPlaylist;
     std::vector<Track> m_playlistTracks;
     bool m_playlistTracksLoaded = false;
+    // Playlist-detail find/filter: filtered copy (real playlist index
+    // kept in Track::pos) backing the adapter while the query is
+    // non-empty, mirroring the queue find model.
+    std::string m_playlistQuery;
+    std::vector<Track> m_visiblePlaylistTracks;
     std::string m_selectedArtist;
     std::vector<const Album*> m_artistAlbums;
     std::vector<Track> m_artistTracks;
@@ -420,6 +457,7 @@ namespace mpdplayer {
     // Debug/testing aids: MPDPLAYER_START_PAGE, MPDPLAYER_TEST_OPEN_ALBUM,
     // MPDPLAYER_TEST_ARTIST and MPDPLAYER_TEST_FOLDER.
     std::string m_testOpenAlbum;
+    std::string m_testPlaylist;
     std::string m_testArtist;
     std::string m_testFolder;
     bool m_testAlbumApplied = false;
@@ -496,6 +534,58 @@ namespace mpdplayer {
     std::vector<Flex*> m_settingsHeadings;
     std::vector<Button*> m_settingsNavButtons;
     Input* m_settingsSearchInput = nullptr;
+    // Name-prompt / confirm modal (playlist create, rename, save-as,
+    // destructive confirms). One reusable dialog, purpose-driven.
+    enum class PromptPurpose : std::uint8_t {
+      None,
+      NewPlaylist,
+      RenamePlaylist,
+      SaveQueueCreate,
+      AddTracksToNewPlaylist,
+      AddFolderToNewPlaylist,
+      ConfirmDeletePlaylist,
+      ConfirmClearPlaylist,
+      ConfirmReplacePlaylist,
+    };
+    void openPrompt(PromptPurpose purpose, std::string title, std::string caption, std::string initial,
+                    std::string confirmLabel, bool confirmMode, std::string playlistName = {},
+                    std::vector<std::string> uris = {}, std::string folderPath = {});
+    void dismissPrompt();
+    void submitPrompt();
+    void showAddToPlaylistPicker(Node* anchor, float offsetX, float offsetY, std::vector<std::string> uris);
+    void showAddFolderToPlaylistPicker(Node* anchor, float offsetX, float offsetY, const std::string& path);
+    void showSaveQueuePicker(Node* anchor, float offsetX, float offsetY, int mode);
+    bool m_promptOpen = false;
+    bool m_promptJustOpened = false;
+    PromptPurpose m_promptPurpose = PromptPurpose::None;
+    bool m_promptConfirm = false;
+    std::string m_promptTitle;
+    std::string m_promptCaption;
+    std::string m_promptConfirmLabel;
+    std::string m_promptInitial;
+    std::string m_promptText;
+    std::string m_promptError;
+    std::string m_promptPlaylistName;
+    std::string m_promptPath;
+    std::vector<std::string> m_promptUris;
+    Input* m_promptInput = nullptr;
+
+    // MPD setup dialog state. m_mpdEndpoint is the effective endpoint
+    // resolved at startup (env > saved > default) and updated when the
+    // dialog saves a new one. Field texts mirror the dialog inputs.
+    ResolvedMpdEndpoint m_mpdEndpoint;
+    MpdLocalProbe m_setupProbe;
+    bool m_setupDialogOpen = false;
+    bool m_setupDialogJustOpened = false;
+    bool m_setupFirstRun = true;
+    bool m_setupAwaitingConnection = false;
+    std::string m_setupHost;
+    std::string m_setupPortText;
+    std::string m_setupPassword;
+    std::string m_setupError;
+    Input* m_setupHostInput = nullptr;
+    Input* m_setupPortInput = nullptr;
+    Input* m_setupPasswordInput = nullptr;
     Label* m_settingsNoResults = nullptr;
     ScrollView* m_settingsBodyScroll = nullptr;
     ScrollViewState m_artistsGridScrollState{};
