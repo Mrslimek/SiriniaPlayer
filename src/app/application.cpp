@@ -12,6 +12,7 @@
 #include "ui/controls/image.h"
 #include "ui/controls/input.h"
 #include "ui/controls/label.h"
+#include "system/wayland_clipboard.hpp"
 #include "wayland/toplevel_surface.h"
 
 #include <algorithm>
@@ -234,8 +235,7 @@ namespace mpdplayer {
       }
       out.tracks.clear();
       for (const auto& track : src.tracks) {
-        if (matches(track.displayTitle(), query) || matches(track.displayArtist(), query) ||
-            matches(track.album, query)) {
+        if (trackMatchesQuery(track, query)) {
           out.tracks.push_back(track);
         }
       }
@@ -770,6 +770,8 @@ namespace mpdplayer {
   }
 
   Application::~Application() {
+    Input::setTextClipboard(nullptr);
+    m_clipboard.reset();
     if (m_mpris != nullptr) {
       m_mpris->stop();
     }
@@ -798,6 +800,9 @@ namespace mpdplayer {
       kLog.error("compositor does not provide xdg-shell");
       return 1;
     }
+    // Clipboard transport for text fields (Ctrl+V paste etc.).
+    m_clipboard = std::make_unique<WaylandClipboard>(m_wayland);
+    Input::setTextClipboard(m_clipboard.get());
 
     m_glShared.initialize(m_wayland.display(), true);
     m_renderContext.initialize(m_glShared);
@@ -999,6 +1004,10 @@ namespace mpdplayer {
       }
       const std::size_t asyncStart = fds.size();
       m_asyncTextures.addPollFds(fds);
+      const std::size_t clipboardStart = fds.size();
+      if (m_clipboard != nullptr) {
+        m_clipboard->addPollFds(fds);
+      }
 
       int timeoutMs = 250;
       if (Surface::hasPendingFrameWork() || Surface::hasPendingRenders()) {
@@ -1056,6 +1065,16 @@ namespace mpdplayer {
       }
       if (asyncReady) {
         m_asyncTextures.dispatch(fds, asyncStart);
+      }
+      bool clipboardReady = false;
+      for (std::size_t i = clipboardStart; i < fds.size(); ++i) {
+        if (fds[i].revents != 0) {
+          clipboardReady = true;
+          break;
+        }
+      }
+      if (clipboardReady && m_clipboard != nullptr) {
+        m_clipboard->dispatchReady(fds, clipboardStart);
       }
 
       Surface::drainPendingFrameWork();
@@ -3079,9 +3098,7 @@ namespace mpdplayer {
     m_visiblePlaylistTracks.reserve(m_playlistTracks.size());
     for (std::size_t i = 0; i < m_playlistTracks.size(); ++i) {
       const Track& track = m_playlistTracks[i];
-      if (m_playlistQuery.empty() || containsSearchText(track.displayTitle(), m_playlistQuery) ||
-          containsSearchText(track.displayArtist(), m_playlistQuery) ||
-          containsSearchText(track.album, m_playlistQuery) || containsSearchText(track.uri, m_playlistQuery)) {
+      if (trackMatchesQuery(track, m_playlistQuery) || containsSearchText(track.uri, m_playlistQuery)) {
         Track copy = track;
         copy.pos = static_cast<int>(i);
         m_visiblePlaylistTracks.push_back(copy);
@@ -3093,9 +3110,7 @@ namespace mpdplayer {
     m_visibleQueue.clear();
     m_visibleQueue.reserve(m_playback.queue.size());
     for (const auto& track : m_playback.queue) {
-      if (m_queueQuery.empty() || containsSearchText(track.displayTitle(), m_queueQuery) ||
-          containsSearchText(track.displayArtist(), m_queueQuery) || containsSearchText(track.album, m_queueQuery) ||
-          containsSearchText(track.uri, m_queueQuery)) {
+      if (trackMatchesQuery(track, m_queueQuery) || containsSearchText(track.uri, m_queueQuery)) {
         m_visibleQueue.push_back(track);
       }
     }
@@ -3107,8 +3122,7 @@ namespace mpdplayer {
     };
     m_visibleTracks.clear();
     for (const auto& track : m_library.allTracks) {
-      if (matches(track.displayTitle(), m_tracksQuery) || matches(track.displayArtist(), m_tracksQuery) ||
-          matches(track.album, m_tracksQuery) || matches(track.uri, m_tracksQuery)) {
+      if (trackMatchesQuery(track, m_tracksQuery) || matches(track.uri, m_tracksQuery)) {
         m_visibleTracks.push_back(track);
       }
     }
@@ -3222,8 +3236,7 @@ namespace mpdplayer {
         if (m_globalResults.tracks.size() >= 10) {
           break;
         }
-        if (containsSearchText(track.displayTitle(), query) || containsSearchText(track.displayArtist(), query) ||
-            containsSearchText(track.album, query)) {
+        if (trackMatchesQuery(track, query)) {
           m_globalFlat.emplace_back(GlobalSearchKind::Track, m_globalResults.tracks.size());
           m_globalResults.tracks.push_back(&track);
         }

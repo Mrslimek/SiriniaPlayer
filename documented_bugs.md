@@ -441,7 +441,19 @@ distinct collaboration credit string became its own list entry.
 
 ## 7. Track artist hidden behind album artist — unsearchable, wrong in lists
 
-- **Status:** Open (reported 2026-12-25, with screenshots).
+- **Status:** Fixed 2026-12-27 on `fix/backlog` (visual check
+  pending). `displayArtist()` now prefers the track artist
+  (falling back to album artist), so rows, Tracks columns, the
+  playback bar, MPRIS and "Open artist" all show/follow the track
+  artist. Album grouping and the Artists list use the new
+  `groupingArtist()` (album-artist-preferred), unchanged.
+  `trackCreditsArtist()` now matches `artist`/`albumArtist`
+  explicitly (it previously relied on `displayArtist()` being
+  album-artist-preferred). All track searches (Tracks, Queue find,
+  Playlist find, Folder filter, global search) go through
+  `trackMatchesQuery()` — title, track artist, album artist and
+  album — so both credits find the track. Pinned by unit tests
+  (display preference, compilation grouping, search matching).
 - **Area:** `Track::displayArtist()` (`src/models/models.hpp:32`) and
   every consumer of it: track rows/subtitles, Tracks details-columns
   Artist cell, playback bar, MPRIS metadata — and all search filters
@@ -493,3 +505,46 @@ use it.
   Queue find, Folder filter and global search alike.
 - "Open artist" menu/bar actions: follow the track artist when one
   exists, since that's who the user clicked on.
+
+## 8. Cannot paste from the clipboard into search inputs
+
+- **Status:** Fixed 2026-12-27 on `fix/backlog` (visual check
+  pending).
+- **Area:** Text fields (`lib/ui/controls/input.cpp` paste handling);
+  reported for search inputs.
+- **Severity:** Input — Ctrl+V (and Shift+Insert) did nothing in any
+  text field.
+
+### Root cause
+
+The lib's `Input` implements paste/copy/cut shortcuts, but only
+when the application registers a `TextClipboard` provider via
+`Input::setTextClipboard()` — Sirinia never did, so the clipboard
+pointer stayed null and the paste branch was skipped entirely.
+
+### Fix
+
+New `src/system/wayland_clipboard.{hpp,cpp}`: a `TextClipboard`
+provider with two transports. **ext-data-control is preferred**
+when advertised — verified on this compositor (KWin-family) that
+core `wl_data_device` never delivers selection events there, while
+`ext_data_control` works; core remains the fallback. Reads are
+asynchronous (`offer.receive()` into a pipe drained from the
+existing poll loop, completing the lib's paste callback on the UI
+thread; text cached per offer). Writes become the selection owner
+(ext needs no input serial; core uses
+`WaylandConnection::lastInputSerial()`). This also enables Ctrl+C /
+Ctrl+X in fields and copy from selectable labels.
+
+Two protocol details mattered (both verified live with a gated
+harness, `tests/test_clipboard.cpp`):
+- Offers arrive as `data_offer` → mime `offer` events → `selection`.
+  Destroying the offer in the `data_offer` handler (an early
+  version did, treating it as drag-and-drop) dead-ends the proxy so
+  libwayland drops the `selection` event — offers must be adopted
+  as *pending* and promoted on `selection`. Primary-selection
+  offers also arrive via `data_offer`; dropping them must clear
+  the pending slot (stale pointer crashed on the next offer).
+- Drag-and-drop is not supported (offers destroyed at `enter`);
+  Wayland primary selection paste is not implemented — the lib has
+  no handling for it.

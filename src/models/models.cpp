@@ -12,7 +12,7 @@ namespace mpdplayer {
 
   std::string albumKeyForTrack(const Track& track) {
     std::string album = track.album.empty() ? "Unknown Album" : track.album;
-    std::string artist = track.displayArtist();
+    std::string artist = track.groupingArtist();
     if (artist.empty()) {
       artist = "Unknown Artist";
     }
@@ -88,7 +88,7 @@ namespace mpdplayer {
         Album album;
         album.key = key;
         album.title = track.album.empty() ? "Unknown Album" : track.album;
-        album.artist = track.displayArtist().empty() ? "Unknown Artist" : track.displayArtist();
+        album.artist = track.groupingArtist().empty() ? "Unknown Artist" : track.groupingArtist();
         album.year = parseYear(track.date);
         album.firstUri = track.uri;
         it = byKey.emplace(key, std::move(album)).first;
@@ -243,7 +243,7 @@ namespace mpdplayer {
       }
       return false;
     };
-    return matchesField(track.artist) || matchesField(track.displayArtist());
+    return matchesField(track.artist) || matchesField(track.albumArtist);
   }
 
   namespace {
@@ -333,6 +333,14 @@ namespace mpdplayer {
 
   bool containsSearchText(std::string_view haystack, std::string_view needle) {
     return findSearchMatch(haystack, needle).has_value();
+  }
+
+  bool trackMatchesQuery(const Track& track, std::string_view query) {
+    if (query.empty()) {
+      return true;
+    }
+    return containsSearchText(track.displayTitle(), query) || containsSearchText(track.artist, query) ||
+           containsSearchText(track.albumArtist, query) || containsSearchText(track.album, query);
   }
 
   int ciCompare(std::string_view a, std::string_view b) {

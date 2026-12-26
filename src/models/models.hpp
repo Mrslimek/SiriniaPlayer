@@ -29,9 +29,13 @@ namespace mpdplayer {
     // markMissingPlaylistTracks; never set for stream URIs.
     bool missing = false;
 
-    [[nodiscard]] std::string displayArtist() const {
-      return !albumArtist.empty() ? albumArtist : artist;
-    }
+    // Track-artist-preferred name for rows/columns/bar/MPRIS (bug #7):
+    // the credited track artist when present, album artist only as
+    // fallback. Album grouping must NOT use this (see below).
+    [[nodiscard]] std::string displayArtist() const { return !artist.empty() ? artist : albumArtist; }
+    // Album-artist-preferred name for album grouping and the Artists
+    // list, so compilations stay one album under the album artist.
+    [[nodiscard]] std::string groupingArtist() const { return !albumArtist.empty() ? albumArtist : artist; }
     [[nodiscard]] std::string displayTitle() const { return !title.empty() ? title : uri; }
   };
 
@@ -196,6 +200,10 @@ namespace mpdplayer {
   [[nodiscard]] std::string parentFolderPath(const std::string& folderPath);
   [[nodiscard]] bool uriUnderFolder(const std::string& uri, const std::string& folderPath);
   [[nodiscard]] std::size_t countTracksUnderFolder(const std::vector<Track>& tracks, const std::string& folderPath);
+// Track search match (bug #7): title, track artist, album artist
+// and album name — either credit must find the track (display
+// prefers the track artist, but the album artist stays searchable).
+[[nodiscard]] bool trackMatchesQuery(const Track& track, std::string_view query);
 // Case-insensitive substring search over UTF-8 text (ASCII + Cyrillic folding).
 [[nodiscard]] bool containsSearchText(std::string_view haystack, std::string_view needle);
 // Byte range [begin, end) of the first match, for highlighting.

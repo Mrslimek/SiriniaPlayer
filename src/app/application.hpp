@@ -50,6 +50,8 @@ class ToplevelSurface;
 
 namespace mpdplayer {
 
+  class WaylandClipboard;
+
   enum class Page : std::uint8_t {
     Albums,
     Artists,
@@ -349,6 +351,9 @@ namespace mpdplayer {
     [[nodiscard]] bool matchesBinding(const KeyBinding& binding, const KeyboardEvent& event) const;
 
     WaylandConnection m_wayland;
+    // Wayland clipboard transport for lib Input fields (paste into
+    // search inputs was a no-op without a TextClipboard provider).
+    std::unique_ptr<WaylandClipboard> m_clipboard;
     GlSharedContext m_glShared;
     RenderContext m_renderContext;
     AsyncTextureCache m_asyncTextures;

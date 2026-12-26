@@ -243,6 +243,40 @@ namespace {
     CHECK(containsSearchText(std::string("\xFF" "abc"), "ABC"));
   }
 
+  void testDisplayArtistAndSearch() {
+    // Bug #7: display prefers the track artist; grouping keeps the
+    // album artist, and search matches either credit.
+    const Track compilation = makeTrack("u", "Crazy For You", "Lana Del Rey", "Grand Theft Auto VI", "GTA VI");
+    CHECK_EQ_STR(compilation.displayArtist(), "Lana Del Rey");
+    CHECK_EQ_STR(compilation.groupingArtist(), "Grand Theft Auto VI");
+    CHECK_EQ_STR(makeTrack("u", "t", "", "Album Artist", "").displayArtist(), "Album Artist");
+    CHECK_EQ_STR(makeTrack("u", "t", "Track Artist", "", "").groupingArtist(), "Track Artist");
+    CHECK_EQ_STR(makeTrack("u", "t", "", "", "").displayArtist(), "");
+
+    // Compilation tracks with different track artists stay one album.
+    const auto albums = groupTracksIntoAlbums({
+        makeTrack("g1", "Crazy For You", "Lana Del Rey", "Grand Theft Auto VI", "GTA VI", "2025"),
+        makeTrack("g2", "Other", "Someone Else", "Grand Theft Auto VI", "GTA VI", "2025"),
+    });
+    CHECK_EQ_INT(static_cast<int>(albums.size()), 1);
+    if (albums.size() == 1) {
+      CHECK_EQ_STR(albums[0].artist, "Grand Theft Auto VI");
+      CHECK_EQ_INT(static_cast<int>(albums[0].tracks.size()), 2);
+    }
+
+    // Search finds the track by track artist, album artist, title, album.
+    CHECK(trackMatchesQuery(compilation, "lana del rey"));
+    CHECK(trackMatchesQuery(compilation, "Lana"));
+    CHECK(trackMatchesQuery(compilation, "grand theft auto vi"));
+    CHECK(trackMatchesQuery(compilation, "crazy for you"));
+    CHECK(trackMatchesQuery(compilation, "GTA VI"));
+    CHECK(!trackMatchesQuery(compilation, "radiohead"));
+    CHECK(trackMatchesQuery(compilation, ""));
+    // Track credits still match the album artist (artist-page membership).
+    CHECK(trackCreditsArtist(compilation, "Grand Theft Auto VI"));
+    CHECK(trackCreditsArtist(compilation, "Lana Del Rey"));
+  }
+
   void testSorting() {
     CHECK(ciCompare("abc", "abd") < 0);
     CHECK_EQ_INT(ciCompare("ABC", "abc"), 0);
@@ -424,6 +458,7 @@ int main() {
   testTrackCreditsArtist();
   testSummarizeArtists();
   testSearch();
+  testDisplayArtistAndSearch();
   testSorting();
   testTrackColumns();
   testMissingPlaylistTracks();

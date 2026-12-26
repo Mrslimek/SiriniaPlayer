@@ -35,6 +35,7 @@ executable('sirinia',
     'src/mpd/mpd_worker.cpp',
     'src/ui/main_window.cpp',
     'src/system/icon_resolver.cpp',
+    'src/system/wayland_clipboard.cpp',
     'src/system/mpris_server.cpp',
     'src/theme/noctalia_palette.cpp',
     'src/metadata/artist_artwork.cpp',
@@ -128,6 +129,20 @@ test_mpd_playlists = executable('test_mpd_playlists',
   include_directories: include_directories('src'),
 )
 test('mpd-playlists', test_mpd_playlists)
+
+# Gated clipboard harness (needs a live compositor + touches the user
+# clipboard): builds always, runs only with SIRINIA_TEST_CLIPBOARD=1.
+test_clipboard = executable('test_clipboard',
+  sources: files(
+    'tests/test_clipboard.cpp',
+    'src/system/wayland_clipboard.cpp',
+  ),
+  dependencies: [
+    noctalia_ui_dep,
+  ],
+  include_directories: include_directories('src'),
+)
+test('clipboard', test_clipboard)
 
 foreach icon_size : ['512x512', '256x256', '128x128', '64x64']
   install_data(files('assets/icons/hicolor' / icon_size / 'apps' / 'sirinia.png'),

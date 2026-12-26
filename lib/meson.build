@@ -90,6 +90,12 @@ foreach _noctalia_ui_p : [
     _noctalia_ui_protos_dir / 'stable/viewporter/viewporter.xml'],
   ['text-input-unstable-v3', files('protocols/text-input-unstable-v3.xml')],
   ['cursor-shape-v1', files('protocols/cursor-shape-v1.xml')],
+  # Local patch (Sirinia): ext-data-control (wlr-data-control successor)
+  # for the application clipboard provider; some compositors (KWin)
+  # deliver clipboard selections only via this protocol, not core
+  # wl_data_device.
+  ['ext-data-control-v1',
+    _noctalia_ui_protos_dir / 'staging/ext-data-control/ext-data-control-v1.xml'],
 ]
   _noctalia_ui_h = custom_target(_noctalia_ui_p[0] + '-client-header',
     input:   _noctalia_ui_p[1],
