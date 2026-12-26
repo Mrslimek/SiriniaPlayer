@@ -1,7 +1,7 @@
 # Maintainer: Viktor Reentovich <viktorr9546@gmail.com>
 
 pkgname=sirinia-git
-pkgver=0.0.3.r84.366d655
+pkgver=0.0.3.r85.2719cfb
 pkgrel=1
 pkgdesc="Wayland MPD music player built on vendored noctalia-ui"
 arch=('x86_64')

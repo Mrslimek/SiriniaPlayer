@@ -1,6 +1,6 @@
 # Sirinia — Development Roadmap
 
-Guiding principles (see also [20.12.2026.md](20.12.2026.md)):
+Guiding principles (see also 20.12.2026.md):
 
 - **Play is the primary action** and always replaces the queue with the
   selected context (album / track-in-context / recursive folder / artist /
@@ -152,7 +152,7 @@ in the current line yet.
 
 ## Phase 10. Interface Flexibility — Planned
 
-From the 2026-12-20 agenda ([20.12.2026.md](20.12.2026.md)):
+From the 2026-12-20 agenda (20.12.2026.md):
 
 - Play button coverage audit (Tracks header, tiles, playlist rows…).
 - Per-page view modes (grid ↔ list on Albums, Artists, Playlists and

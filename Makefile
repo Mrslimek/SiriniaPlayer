@@ -10,7 +10,7 @@ PREFIX ?= $(HOME)/.local
 DESKTOP_FILE = $(PREFIX)/share/applications/sirinia.desktop
 AUR_DIR = packaging/aur
 
-.PHONY: help setup build rebuild test install uninstall run clean pkg b t i r p
+.PHONY: help setup build rebuild test install uninstall run clean pkg pacman-install b t i r p
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
@@ -41,6 +41,9 @@ clean: ## Remove the build directory
 
 pkg: ## Build the AUR package with makepkg (clones upstream master from GitHub)
 	cd $(AUR_DIR) && makepkg -f --noconfirm
+
+pacman-install: ## Build the AUR package and install it via pacman (makepkg -si; asks for sudo)
+	cd $(AUR_DIR) && makepkg -si --noconfirm
 
 # Short aliases
 b: build ## Alias for build
