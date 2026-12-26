@@ -13,8 +13,10 @@ namespace mpdplayer {
   // via index.theme, size-aware candidate scoring (range match, then
   // gentle downscaling, SVG over PNG), hicolor/Adwaita fallbacks, then
   // unthemed base/pixmap dirs. Deliberately simpler than Luciole's: no
-  // live theme watching, generation counters, or color-scheme following —
-  // the plan is built once per process.
+  // live theme watching or generation counters — the plan is built once
+  // per process. Themes advertising FollowsColorScheme are reported via
+  // colorSchemeThemeRoots() so the application can recolor their SVGs
+  // with the active palette (codecs::setIconColorScheme).
   class IconResolver {
   public:
     IconResolver();
@@ -26,6 +28,15 @@ namespace mpdplayer {
 
     // The active theme name from GSettings / GTK settings files.
     static std::string activeThemeName();
+
+    // Theme roots (no trailing slash) whose index.theme sets
+    // FollowsColorScheme=true, across the active theme and its
+    // inheritance chain (plus hicolor/Adwaita fallbacks).
+    [[nodiscard]] std::vector<std::string> colorSchemeThemeRoots() const { return m_colorSchemeRoots; }
+
+    // Unique icon file paths resolved so far (for cache invalidation
+    // when the color scheme changes).
+    [[nodiscard]] std::vector<std::string> resolvedIconPaths() const;
 
   private:
     struct Dir {
@@ -40,11 +51,13 @@ namespace mpdplayer {
     void rebuild();
     static void buildThemeSearchPaths(const std::string& themeName, const std::vector<std::string>& baseDirs,
                                       std::set<std::string>& visited, std::vector<Dir>& searchDirs,
-                                      std::unordered_set<std::string>& seenPaths);
+                                      std::unordered_set<std::string>& seenPaths,
+                                      std::vector<std::string>& colorSchemeRoots);
     [[nodiscard]] std::string findIcon(const std::string& name, int targetSize) const;
 
     std::vector<std::string> m_baseDirs;
     std::vector<std::string> m_pixmapDirs;
+    std::vector<std::string> m_colorSchemeRoots;
     std::vector<Dir> m_searchDirs;
     std::unordered_map<std::string, std::string> m_cache;
     std::unordered_set<std::string> m_missing;

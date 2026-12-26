@@ -310,7 +310,8 @@ namespace mpdplayer {
 
   void IconResolver::buildThemeSearchPaths(const std::string& themeName, const std::vector<std::string>& baseDirs,
                                            std::set<std::string>& visited, std::vector<Dir>& searchDirs,
-                                           std::unordered_set<std::string>& seenPaths) {
+                                           std::unordered_set<std::string>& seenPaths,
+                                           std::vector<std::string>& colorSchemeRoots) {
     if (visited.contains(themeName)) {
       return;
     }
@@ -325,6 +326,19 @@ namespace mpdplayer {
         continue;
       }
       roots.push_back(themeRoot);
+      // FollowsColorScheme (KDE color-scheme following): record the
+      // root so the app can recolor this theme's SVGs to its palette.
+      if (const auto parsed = parseIni(fs::path(themeRoot) / "index.theme")) {
+        if (const auto follows = parsed->value("Icon Theme", "FollowsColorScheme")) {
+          std::string lowered = trim(*follows);
+          for (char& c : lowered) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+          }
+          if (lowered == "true") {
+            pushUnique(colorSchemeRoots, themeRoot);
+          }
+        }
+      }
       if (dirs.empty()) {
         auto [parsedDirs, inherits] = parseIndexTheme(themeRoot);
         if (!parsedDirs.empty()) {
@@ -385,7 +399,7 @@ namespace mpdplayer {
       }
     }
     for (const auto& parent : parents) {
-      buildThemeSearchPaths(parent, baseDirs, visited, searchDirs, seenPaths);
+      buildThemeSearchPaths(parent, baseDirs, visited, searchDirs, seenPaths, colorSchemeRoots);
     }
   }
 
@@ -406,6 +420,7 @@ namespace mpdplayer {
 
     std::set<std::string> visited;
     std::unordered_set<std::string> seenPaths;
+    m_colorSchemeRoots.clear();
     for (const auto& candidate : themeCandidates()) {
       bool exists = false;
       for (const auto& base : m_baseDirs) {
@@ -415,14 +430,26 @@ namespace mpdplayer {
         }
       }
       if (exists) {
-        buildThemeSearchPaths(candidate, m_baseDirs, visited, m_searchDirs, seenPaths);
+        buildThemeSearchPaths(candidate, m_baseDirs, visited, m_searchDirs, seenPaths, m_colorSchemeRoots);
         break;
       }
     }
     // hicolor is the mandatory base theme; Adwaita follows (Luciole order).
-    buildThemeSearchPaths("hicolor", m_baseDirs, visited, m_searchDirs, seenPaths);
-    buildThemeSearchPaths("Adwaita", m_baseDirs, visited, m_searchDirs, seenPaths);
-    kLog.debug("icon theme plan: {} dirs, active '{}'", m_searchDirs.size(), activeThemeName());
+    buildThemeSearchPaths("hicolor", m_baseDirs, visited, m_searchDirs, seenPaths, m_colorSchemeRoots);
+    buildThemeSearchPaths("Adwaita", m_baseDirs, visited, m_searchDirs, seenPaths, m_colorSchemeRoots);
+    kLog.debug("icon theme plan: {} dirs, active '{}', {} color-scheme roots", m_searchDirs.size(),
+               activeThemeName(), m_colorSchemeRoots.size());
+  }
+
+  std::vector<std::string> IconResolver::resolvedIconPaths() const {
+    std::vector<std::string> paths;
+    for (const auto& [key, path] : m_cache) {
+      (void)key;
+      if (std::ranges::find(paths, path) == paths.end()) {
+        paths.push_back(path);
+      }
+    }
+    return paths;
   }
 
   const std::string& IconResolver::resolve(const std::string& iconName, int targetSize) {

@@ -6471,10 +6471,13 @@ namespace mpdplayer {
     }
     if (m_volumeButton != nullptr) {
       m_volumeButton->setEnabled(m_playback.volume >= 0);
-      m_volumeButton->setGlyph(m_playback.volume <= 0 ? "volume-off"
-                                  : m_playback.volume < 50 ? "volume"
-                                  : m_playback.volume < 100 ? "volume-2"
-                                                           : "volume-3");
+      // NB: in this Tabler version "volume-3" is speaker+✕ (upstream
+      // aliases volume-x -> volume-3), "volume-2" is one arc and
+      // "volume" is two arcs — loudness order is volume > volume-2.
+      // volume < 0 means no mixer reported (-1): unknown, not muted.
+      m_volumeButton->setGlyph(m_playback.volume == 0   ? "volume-off"
+                              : m_playback.volume < 50 ? "volume-2"
+                                                       : "volume");
     }
     if (m_outputsButton != nullptr) {
       m_outputsButton->setSelected(m_outputsPopupVisible);

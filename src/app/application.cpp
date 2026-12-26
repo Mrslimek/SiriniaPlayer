@@ -6,6 +6,7 @@
 #include "core/ui_phase.h"
 #include "render/backend/render_backend.h"
 #include "render/codecs/codecs.h"
+#include "render/codecs/icon_color_scheme.h"
 #include "ui/builders.h"
 #include "ui/controls/button.h"
 #include "ui/controls/image.h"
@@ -805,6 +806,9 @@ namespace mpdplayer {
       m_asyncTextures.setMakeCurrentCallback([this] { m_renderContext.backend().makeCurrentNoSurface(); });
     }
     m_asyncTextures.initialize(m_glShared.hasSharedContext() ? &m_glShared : nullptr);
+    // Palette was applied in the constructor; push it into
+    // FollowsColorScheme icon themes before the first icon decodes.
+    applyIconColorScheme();
 
     std::weak_ptr<void> guard = m_aliveGuard;
     m_worker.setUpdateCallback([this, guard](WorkerUpdate update) mutable {
@@ -909,6 +913,7 @@ namespace mpdplayer {
       if (now >= m_nextRefresh) {
         m_worker.requestRefresh();
         if (m_paletteWatcher.poll()) {
+          applyIconColorScheme();
           m_rebuildRequested = true;
           requestLayout();
         }
@@ -1682,6 +1687,19 @@ namespace mpdplayer {
     syncSidebarHandle();
     saveSidebarWidthSetting(width);
     requestLayout();
+  }
+
+  void Application::applyIconColorScheme() {
+    const std::vector<std::string> roots = m_iconResolver.colorSchemeThemeRoots();
+    codecs::setIconColorScheme(roots, palette);
+    if (roots.empty()) {
+      return;
+    }
+    // Already-decoded icon textures keep the old stylesheet: bump
+    // their cache generations so visible icons re-decode.
+    for (const std::string& path : m_iconResolver.resolvedIconPaths()) {
+      m_asyncTextures.invalidatePath(path);
+    }
   }
 
   void Application::syncSidebarHandle() {

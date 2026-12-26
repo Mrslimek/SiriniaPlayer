@@ -209,6 +209,22 @@ Planned: filtering options beyond search (header sort menus on the
 browsing pages are done). Removed as out of
 scope: sleep timer, smart playlists, listening statistics (see below).
 
+## Phase 13. Adaptive layout — Planned
+
+Research done (`ADAPTIVE_LAYOUT_RESEARCH.md`): today the fixed
+three-zone bar clips off-canvas below ~830px and nothing re-layouts
+on resize (bar built once, `prepareFrame` only relayouts). A first
+tier implementation (Wide ≥1024 / Compact ≥768 / Narrow ≥520 /
+Mini <520, two-row bar, hamburger nav, column/grid fallbacks,
+360×420 minimum, player-only mini surface) was attempted on
+2026-12-27 and **removed at user request** — small-window layout
+needs a more careful, incremental pass, not a big-bang tier system.
+
+Revisit when: implement in small steps (bar fit first, then headers,
+then grids/columns), validate at each scratchpad size, and settle
+the open decisions in the research doc §5 (mini entry automatic vs
+toggle, window minimum, bar expendables, sidebar strategy).
+
 ---
 
 ## Removed as out of scope (by design)

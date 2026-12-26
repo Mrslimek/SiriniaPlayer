@@ -315,6 +315,10 @@ namespace mpdplayer {
     void queueGlobalSearchApply();
     void syncNowPlaying();
     void syncSidebarHandle();
+    // Push the current palette into FollowsColorScheme icon themes
+    // (codecs::setIconColorScheme) and invalidate cached icon
+    // textures so they re-decode with the new stylesheet.
+    void applyIconColorScheme();
     void showVolumePopup();
     void hideVolumePopup();
     void scheduleVolumePopupHide();

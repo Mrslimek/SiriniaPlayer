@@ -249,9 +249,21 @@ distinct collaboration credit string became its own list entry.
 
 ## 4. Volume icon shows muted while volume is at 100%
 
-- **Status:** Open (reported 2026-12-25). Fix deliberately deferred —
-  logged here so it isn't forgotten; revisit after the MPD playlist /
-  outputs work (`MPD_INTEGRATION_PLAN.md`).
+- **Status:** Fixed 2026-12-27 on `fix/backlog`. Two compounding
+  causes, both confirmed live:
+  1. The server stops reporting `volume` in `status` when no
+     mixer-capable output is enabled (`mpc status` shows
+     `volume: n/a`; e.g. only the httpd stream output on), and
+     libmpdclient returns `-1` for "no volume support" — lumped into
+     `volume <= 0` → `volume-off`. Fix: `-1` (unknown) renders the
+     neutral `volume` glyph (button still disabled — no mixer to
+     control); a true `0` still renders `volume-off`.
+  2. The loudness mapping was inverted for this Tabler version:
+     `volume-3` is speaker+✕ (upstream aliases `volume-x →
+     volume-3`), `volume-2` is one arc, and `volume` is two arcs —
+     so volume 100 rendered the ✕ glyph (the reported symptom).
+     Fix: `0` → `volume-off`, `1–49` → `volume-2`, `50–100` →
+     `volume`.
 - **Area:** Playback bar volume button glyph (`Application::syncPlaybackBar`,
   `src/ui/main_window.cpp:5930-5935`); volume value originates in
   `MpdClient::fetchPlayback` (`src/mpd/mpd_client.cpp:193`,
@@ -358,8 +370,15 @@ distinct collaboration credit string became its own list entry.
 
 ## 6. System icons do not follow the Noctalia color scheme (`FollowsColorScheme` themes)
 
-- **Status:** Open (reported 2026-12-25, from a comparison with
-  Luciole after installing a different icon pack).
+- **Status:** Fixed 2026-12-27 on `fix/backlog`. The resolver now
+  reports `FollowsColorScheme=true` theme roots across the active
+  theme chain; `Application::applyIconColorScheme()` pushes the
+  current palette via `codecs::setIconColorScheme()` at startup and
+  on every palette change, and invalidates already-decoded icon
+  textures (`AsyncTextureCache::invalidatePath`) so they re-decode
+  with the new stylesheet. Verified by resolver unit invariants
+  (roots exist and really declare the flag); visual confirmation
+  against Luciole pending.
 - **Area:** System icon-theme rendering (folder icons in the Folders
   views). `src/system/icon_resolver.{hpp,cpp}` resolves icon files but
   never applies the palette; the vendored lib already exposes

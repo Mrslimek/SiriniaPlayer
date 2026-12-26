@@ -38,5 +38,16 @@ int main() {
   std::error_code ec;
   std::filesystem::remove(tmp, ec);
 
+  // Color-scheme roots: every reported root must be a directory
+  // whose index.theme actually sets FollowsColorScheme=true.
+  // (Empty is fine on machines without such a theme installed.)
+  for (const std::string& root : resolver.colorSchemeThemeRoots()) {
+    CHECK(std::filesystem::is_directory(root));
+    std::ifstream in(std::filesystem::path(root) / "index.theme");
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(content.find("FollowsColorScheme=true") != std::string::npos ||
+          content.find("FollowsColorScheme=True") != std::string::npos);
+  }
+
   return testharness::report("icon-resolver");
 }
