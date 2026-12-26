@@ -315,9 +315,28 @@ distinct collaboration credit string became its own list entry.
 
 ## 5. Double-click activation is unpredictable — user can't tell what it will do
 
-- **Status:** Open (reported 2026-12-25). Deliberately deferred —
-  logged so it gets a proper UX pass later; do not just flip click
-  counts without addressing discoverability.
+- **Status:** Open, discoverability pass done 2026-12-27 on
+  `fix/backlog` (visual check pending). Full surface audit done
+  (table in the fix commit discussion): single=select /
+  double=activate everywhere except global-search results
+  (single-click activates; those rows already carry tooltips);
+  explicit Play/chevron/menu buttons are the single-click
+  exceptions. Implemented: hover tooltips on every row/tile slot
+  naming the double-click action — adapters set the slot
+  `InputArea` tooltip per bind ("Double-click to open the album",
+  "Double-click to play from here (replaces the queue)", …);
+  in-row buttons keep their own tooltips. Follow-up same day:
+  contextual hover icons — a centered `arrow-up-right` glyph on
+  the artwork for open-activation surfaces (album/artist tiles and
+  rows, artist-page album headers; folder track tiles excluded —
+  their Play button covers it), mirroring the track-row play glyph
+  with the same priority (animated equalizer > hover/focus glyph;
+  replaces frozen equalizer on hover). Playlist/folder *list* rows
+  have no artwork, so their lead glyph/icon swaps to the same
+  arrow on hover/focus (same footprint, no layout shift). Still open by decision:
+  the 400 ms pairing window and the model itself (user chose
+  tooltips-first; revisit timing — e.g. 600 ms — only if the slow
+  second click still feels broken after trying the tooltips).
 - **Area:** All entity activation. The double-click gate lives in
   `Application::activationAllowed()` (400 ms same-entity pairing,
   wired into the album grid, entity grid and track-list adapters in

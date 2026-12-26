@@ -266,6 +266,16 @@ namespace mpdplayer {
               button.setCursorShape(WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER);
             },
         })));
+        // Centered "open" affordance (bug #5): shown on hover/focus
+        // while the equalizer is not animating (see updateOpenGlyph).
+        m_artHost->addChild(ui::glyph({
+            .out = &m_openGlyph,
+            .glyph = "arrow-up-right",
+            .glyphSize = 40.0F,
+            .color = colorSpecFromRole(ColorRole::OnPrimary),
+            .visible = false,
+            .participatesInLayout = false,
+        }));
         m_layout->addChild(ui::label({
             .out = &m_title,
             .fontSize = Style::fontSizeBody,
@@ -297,6 +307,9 @@ namespace mpdplayer {
         }
         if (m_placeholder != nullptr) {
           m_placeholder->setGlyphSize(std::min(m_artWidth, m_artHeight) * 0.34F);
+        }
+        if (m_openGlyph != nullptr) {
+          m_openGlyph->setGlyphSize(std::min(m_artWidth, m_artHeight) * 0.30F);
         }
         layoutPlayButton();
         layoutEqualizer();
@@ -376,7 +389,9 @@ namespace mpdplayer {
         m_focusedState = focused;
         applyStateColors();
         updateEqualizer();
+        updateOpenGlyph(hovered, focused);
         layoutPlaceholder(renderer);
+        layoutOpenGlyph(renderer);
       }
 
       void applyStateColors() {
@@ -498,6 +513,7 @@ namespace mpdplayer {
         layoutPlayButton();
         layoutEqualizer();
         layoutPlaceholder(&renderer);
+        layoutOpenGlyph(&renderer);
       }
 
       void layoutPlaceholder(Renderer* renderer) {
@@ -510,10 +526,43 @@ namespace mpdplayer {
         m_placeholder->setPosition(std::round((m_artWidth - w) * 0.5F), std::round((m_artHeight - h) * 0.5F));
       }
 
+      void layoutOpenGlyph(Renderer* renderer) {
+        if (m_openGlyph == nullptr || renderer == nullptr || m_artWidth <= 0.0F || m_artHeight <= 0.0F) {
+          return;
+        }
+        m_openGlyph->measure(*renderer);
+        const float w = m_openGlyph->width();
+        const float h = m_openGlyph->height();
+        m_openGlyph->setPosition(std::round((m_artWidth - w) * 0.5F), std::round((m_artHeight - h) * 0.5F));
+      }
+
+      // Hover/focus "open" affordance (bug #5): arrow glyph centered
+      // on the artwork; replaces the frozen equalizer on hover,
+      // mirroring TrackRow's paused-hover play glyph. Hidden while
+      // the animated equalizer owns the artwork.
+      void updateOpenGlyph(bool hovered, bool focused) {
+        const bool showOpen = (hovered || focused) && !m_isPauseState;
+        if (m_openGlyph != nullptr) {
+          m_openGlyph->setVisible(showOpen);
+        }
+        if (showOpen) {
+          if (m_eqHost != nullptr) {
+            m_eqHost->setVisible(false);
+          }
+          if (m_artScrim != nullptr) {
+            m_artScrim->setVisible(true);
+          }
+          if (m_placeholder != nullptr) {
+            m_placeholder->setVisible(false);
+          }
+        }
+      }
+
       Flex* m_layout = nullptr;
       Box* m_artHost = nullptr;
       Image* m_image = nullptr;
       Glyph* m_placeholder = nullptr;
+      Glyph* m_openGlyph = nullptr;
       Button* m_playButton = nullptr;
       Label* m_title = nullptr;
       Label* m_artist = nullptr;
@@ -611,6 +660,7 @@ namespace mpdplayer {
         }
         // Hover-only Play affordance at the artwork's bottom-right
         // (presses are routed by coordinates via the adapter).
+        // The centered "open" glyph is added after the button below.
         m_playButton = static_cast<Button*>(m_artHost->addChild(ui::button({
             .glyph = "player-play-filled",
             .glyphSize = 16.0F,
@@ -634,6 +684,18 @@ namespace mpdplayer {
               button.setCursorShape(WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER);
             },
         })));
+        // Centered "open" affordance (bug #5): shown on hover/focus
+        // for open-activation tiles while the equalizer is not
+        // animating (see updateOpenGlyph; adapter clears the flag
+        // for folder track tiles, whose activation is play).
+        m_artHost->addChild(ui::glyph({
+            .out = &m_openGlyph,
+            .glyph = "arrow-up-right",
+            .glyphSize = 40.0F,
+            .color = colorSpecFromRole(ColorRole::OnPrimary),
+            .visible = false,
+            .participatesInLayout = false,
+        }));
         m_layout->addChild(ui::label({
             .out = &m_title,
             .fontSize = Style::fontSizeBody,
@@ -666,6 +728,9 @@ namespace mpdplayer {
         if (m_placeholder != nullptr) {
           m_placeholder->setGlyphSize(std::min(m_artWidth, m_artHeight) * 0.34F);
         }
+        if (m_openGlyph != nullptr) {
+          m_openGlyph->setGlyphSize(std::min(m_artWidth, m_artHeight) * 0.30F);
+        }
         layoutPlayButton();
         layoutEqualizer();
         if (m_title != nullptr) {
@@ -677,6 +742,10 @@ namespace mpdplayer {
       }
 
       void setOnPlay(std::function<void()> onPlay) { m_onPlay = std::move(onPlay); }
+
+      // Whether the centered hover glyph is the "open" arrow (true)
+      // or suppressed (folder track tiles, whose action is play).
+      void setShowOpenGlyph(bool show) { m_showOpenGlyph = show; }
 
       // See AlbumTile: overlay hover grows the button; never call
       // layout() re-entrantly from here.
@@ -736,7 +805,9 @@ namespace mpdplayer {
         m_focusedState = focused;
         applyStateColors();
         updateEqualizer();
+        updateOpenGlyph(hovered, focused);
         layoutPlaceholder(renderer);
+        layoutOpenGlyph(renderer);
       }
 
       void applyStateColors() {
@@ -858,6 +929,7 @@ namespace mpdplayer {
         layoutPlayButton();
         layoutEqualizer();
         layoutPlaceholder(&renderer);
+        layoutOpenGlyph(&renderer);
       }
 
       void layoutPlayButton() {
@@ -878,10 +950,43 @@ namespace mpdplayer {
         m_placeholder->setPosition(std::round((m_artWidth - w) * 0.5F), std::round((m_artHeight - h) * 0.5F));
       }
 
+      void layoutOpenGlyph(Renderer* renderer) {
+        if (m_openGlyph == nullptr || renderer == nullptr || m_artWidth <= 0.0F || m_artHeight <= 0.0F) {
+          return;
+        }
+        m_openGlyph->measure(*renderer);
+        const float w = m_openGlyph->width();
+        const float h = m_openGlyph->height();
+        m_openGlyph->setPosition(std::round((m_artWidth - w) * 0.5F), std::round((m_artHeight - h) * 0.5F));
+      }
+
+      // Hover/focus "open" affordance (bug #5): see AlbumTile.
+      // Suppressed for folder track tiles (activation is play; the
+      // hover Play button covers it) via m_showOpenGlyph.
+      void updateOpenGlyph(bool hovered, bool focused) {
+        const bool animated = m_isCurrentEntity && m_isCurrentPlaying;
+        const bool showOpen = m_showOpenGlyph && (hovered || focused) && !animated;
+        if (m_openGlyph != nullptr) {
+          m_openGlyph->setVisible(showOpen);
+        }
+        if (showOpen) {
+          if (m_eqHost != nullptr) {
+            m_eqHost->setVisible(false);
+          }
+          if (m_artScrim != nullptr) {
+            m_artScrim->setVisible(true);
+          }
+          if (m_placeholder != nullptr) {
+            m_placeholder->setVisible(false);
+          }
+        }
+      }
+
       Flex* m_layout = nullptr;
       Box* m_artHost = nullptr;
       Image* m_image = nullptr;
       Glyph* m_placeholder = nullptr;
+      Glyph* m_openGlyph = nullptr;
       Button* m_playButton = nullptr;
       Label* m_title = nullptr;
       Label* m_subtitle = nullptr;
@@ -893,6 +998,7 @@ namespace mpdplayer {
       bool m_focusedState = false;
       bool m_overlayHovered = false;
       bool m_isCurrentEntity = false;
+      bool m_showOpenGlyph = true;
       bool m_isCurrentPlaying = false;
       static constexpr float kEqHostW = 40.0F;
       static constexpr float kEqHostH = 24.0F;
@@ -1322,6 +1428,9 @@ namespace mpdplayer {
 
       void showLeadGlyph(const char* glyphName) {
         const bool show = glyphName != nullptr;
+        m_leadSwapped = false;
+        m_leadMode = show ? LeadMode::Glyph : LeadMode::None;
+        m_leadGlyphName = show ? glyphName : "";
         if (show) {
           m_leadGlyph->setGlyph(glyphName);
         }
@@ -1336,6 +1445,9 @@ namespace mpdplayer {
           showLeadGlyph(fallbackGlyph);
           return;
         }
+        m_leadSwapped = false;
+        m_leadMode = LeadMode::Icon;
+        m_leadIconPath = path;
         m_leadGlyph->setVisible(false);
         m_leadGlyph->setParticipatesInLayout(false);
         if (m_leadImage->sourcePath() != path) {
@@ -1343,6 +1455,25 @@ namespace mpdplayer {
         }
         m_leadImage->setVisible(true);
         m_leadImage->setParticipatesInLayout(true);
+      }
+
+      // Artwork hover/focus glyph: play triangle (track rows) or
+      // open arrow (open-activation rows), set per bind (bug #5).
+      // The equalizer still outranks it (see updateArtworkOverlay).
+      void setOverlayGlyph(const char* glyphName) {
+        if (m_playGlyph != nullptr && glyphName != nullptr) {
+          m_playGlyph->setGlyph(glyphName);
+        }
+      }
+
+      // Rows without artwork (playlists, folder subfolders) swap
+      // their lead glyph/icon for the open arrow on hover/focus
+      // (bug #5), same 20px footprint so there is no layout shift.
+      void setHoverOpenGlyph(bool on) {
+        m_hoverOpenGlyph = on;
+        if (!on && m_leadSwapped) {
+          restoreLead();
+        }
       }
 
       void setShowPlay(bool show) { setButtonVisible(m_playButton, show); }
@@ -1389,6 +1520,7 @@ namespace mpdplayer {
           setBorder(clearColorSpec(), 0.0F);
         }
         updateArtworkOverlay();
+        updateLeadHover(hovered);
       }
 
       void setCurrentPlaying(bool playing) {
@@ -1439,6 +1571,47 @@ namespace mpdplayer {
           if (showStaticEq) {
             setEqualizerBars(0.15F); // paused: frozen bars stay
           }
+        }
+      }
+
+      void updateLeadHover(bool hovered) {
+        const bool wantOpen = m_hoverOpenGlyph && (hovered || m_focusedState);
+        if (wantOpen && !m_leadSwapped) {
+          m_leadSwapped = true;
+          if (m_leadImage != nullptr) {
+            m_leadImage->setVisible(false);
+            m_leadImage->setParticipatesInLayout(false);
+          }
+          if (m_leadGlyph != nullptr) {
+            m_leadGlyph->setGlyph("arrow-up-right");
+            m_leadGlyph->setVisible(true);
+            m_leadGlyph->setParticipatesInLayout(true);
+          }
+        } else if (!wantOpen && m_leadSwapped) {
+          restoreLead();
+        }
+      }
+
+      void restoreLead() {
+        m_leadSwapped = false;
+        if (m_leadMode == LeadMode::Icon) {
+          if (m_leadGlyph != nullptr) {
+            m_leadGlyph->setVisible(false);
+            m_leadGlyph->setParticipatesInLayout(false);
+          }
+          if (m_leadImage != nullptr) {
+            m_leadImage->setVisible(true);
+            m_leadImage->setParticipatesInLayout(true);
+          }
+        } else if (m_leadMode == LeadMode::Glyph) {
+          if (m_leadGlyph != nullptr) {
+            m_leadGlyph->setGlyph(m_leadGlyphName.c_str());
+            m_leadGlyph->setVisible(true);
+            m_leadGlyph->setParticipatesInLayout(true);
+          }
+        } else if (m_leadGlyph != nullptr) {
+          m_leadGlyph->setVisible(false);
+          m_leadGlyph->setParticipatesInLayout(false);
         }
       }
 
@@ -1533,6 +1706,12 @@ namespace mpdplayer {
       Glyph* m_artGlyph = nullptr;
       Glyph* m_leadGlyph = nullptr;
       Image* m_leadImage = nullptr;
+      enum class LeadMode : std::uint8_t { None, Glyph, Icon };
+      LeadMode m_leadMode = LeadMode::None;
+      std::string m_leadGlyphName;
+      std::string m_leadIconPath;
+      bool m_hoverOpenGlyph = false;
+      bool m_leadSwapped = false;
       Label* m_index = nullptr;
       Flex* m_textColumn = nullptr;
       Flex* m_columnsFlex = nullptr;
@@ -1556,6 +1735,24 @@ namespace mpdplayer {
       bool m_isQueueRow = false;
       std::string m_folderPath;
     };
+
+  } // namespace
+
+  namespace {
+
+    // Hover tooltip on the virtual slot hosting `item` (bug #5
+    // discoverability): slots are pooled, so adapters set this on
+    // every bind. Buttons inside the item keep their own tooltips
+    // (they become the hovered area instead).
+    void setSlotTooltip(Node& item, const std::string& text) {
+      Node* parent = item.parent();
+      if (parent == nullptr) {
+        return;
+      }
+      if (auto* slot = dynamic_cast<InputArea*>(parent); slot != nullptr) {
+        slot->setTooltip(text);
+      }
+    }
 
   } // namespace
 
@@ -1592,6 +1789,7 @@ namespace mpdplayer {
       }
     }
     boundTiles[index] = &tile;
+    setSlotTooltip(tile, "Double-click to open the album");
     const bool tileSelected = selected || (contextSelectedIndex && *contextSelectedIndex == index);
     albumTile.bind(album, artPath, renderer, tileSelected, hovered, isCurrentAlbum, isCurrentAlbum && currentIsPlaying,
                    focusRingVisible && focusIndex && *focusIndex == index);
@@ -1759,6 +1957,8 @@ namespace mpdplayer {
     boundTiles[index] = &tileNode;
     const bool tileSelected = selected || (contextSelectedIndex && *contextSelectedIndex == index);
     const bool isCurrent = isCurrentEntityAt(index);
+    tile.setShowOpenGlyph(!(mode == EntityGridMode::Folders && folder != nullptr &&
+                            index >= folder->subfolders.size()));
 
     const auto bindTrackArtwork = [&](const Track& track) {
       std::string artPath;
@@ -1770,6 +1970,12 @@ namespace mpdplayer {
       }
       return artPath;
     };
+
+    setSlotTooltip(tileNode, mode == EntityGridMode::Artists        ? "Double-click to open the artist page"
+                               : mode == EntityGridMode::Playlists ? "Double-click to open the playlist"
+                               : (folder != nullptr && index < folder->subfolders.size())
+                                   ? "Double-click to open the folder"
+                                   : "Double-click to play from this folder (replaces the queue)");
 
     switch (mode) {
     case EntityGridMode::Artists: {
@@ -2172,6 +2378,10 @@ namespace mpdplayer {
     row.setOpacity(1.0F);
     // Pooled-row reset: ArtistGrouped track rows re-indent below.
     row.setPadding(6.0F, 12.0F);
+    row.setOverlayGlyph("player-play-filled");
+    row.setHoverOpenGlyph(false);
+    // Slot tooltip reset (bug #5): set per-mode below.
+    setSlotTooltip(item, "");
     if (mode != selectedMode) {
       selectedMode = mode;
       selectedKey.clear();
@@ -2189,6 +2399,8 @@ namespace mpdplayer {
     };
 
     bool current = false;
+    // Hover tooltip naming the double-click action (bug #5).
+    std::string rowTooltip;
     switch (mode) {
     case TrackListMode::Artists: {
       if (artists == nullptr || index >= artists->size()) {
@@ -2196,6 +2408,8 @@ namespace mpdplayer {
       }
       const auto& artist = (*artists)[index];
       row.m_artistName = artist.name;
+      rowTooltip = "Double-click to open the artist page";
+      row.setOverlayGlyph("arrow-up-right");
       current = hasCurrentTrack && trackCreditsArtist(currentTrack, artist.name);
       row.setShowPlay(!(current && currentIsPlaying));
       row.setShowMenu(true);
@@ -2223,6 +2437,8 @@ namespace mpdplayer {
         return;
       }
       row.m_playlistName = (*playlists)[index].name;
+      rowTooltip = "Double-click to open the playlist";
+      row.setHoverOpenGlyph(true);
       row.setShowPlay(true);
       row.setShowMenu(true);
       row.m_onShowMenu = [this, name = (*playlists)[index].name](Node* anchor, float offX, float offY) {
@@ -2277,6 +2493,7 @@ namespace mpdplayer {
           onShowTrackMenu(track, queuePos, anchor, offX, offY);
         }
       };
+      rowTooltip = "Double-click to play";
       row.setShowQueueButtons(false, queuePos, static_cast<int>(tracks->size()));
       row.setShowDragHandle(!queueFiltered);
       if (!queueFiltered) {
@@ -2294,6 +2511,8 @@ namespace mpdplayer {
         return;
       }
       const Album* album = (*albums)[index];
+      rowTooltip = "Double-click to open the album";
+      row.setOverlayGlyph("arrow-up-right");
       row.m_albumHeaderUris.reserve(album->tracks.size());
       for (const Track& track : album->tracks) {
         row.m_albumHeaderUris.push_back(track.uri);
@@ -2341,6 +2560,8 @@ namespace mpdplayer {
             }
           }
         }
+        rowTooltip = "Double-click to open the album";
+      row.setOverlayGlyph("arrow-up-right");
         row.m_albumHeaderUris = item.albumUris;
         row.m_headerAlbumKey = item.album->key;
         row.setExtraCollapsed(item.collapsed);
@@ -2368,6 +2589,7 @@ namespace mpdplayer {
         row.bindTrack(item.track, static_cast<int>(index));
         // Indented under the album header row (grouped artist page).
         row.setPadding(6.0F, 12.0F, 6.0F, 48.0F);
+        rowTooltip = "Double-click to play from here (replaces the queue)";
         row.setShowMenu(true);
         row.m_onShowMenu = [this, track = item.track](Node* anchor, float offX, float offY) {
           if (onShowTrackMenu) {
@@ -2394,6 +2616,9 @@ namespace mpdplayer {
       const auto& track = (*tracks)[index];
       current = hasCurrentTrack && track.uri == currentTrack.uri;
       row.bindTrack(track, static_cast<int>(index));
+      rowTooltip = mode == TrackListMode::PlaylistTracks
+                       ? "Double-click to play the playlist from here (replaces the queue)"
+                       : "Double-click to play from here (replaces the queue)";
       if (mode == TrackListMode::Tracks && trackColumns != nullptr) {
         row.setColumnsMode(true);
         row.bindColumns(track, *trackColumns, highlightQuery);
@@ -2442,6 +2667,8 @@ namespace mpdplayer {
           const std::string dir = folderPathOfUri(currentTrack.uri);
           current = dir == path || dir.starts_with(path + "/");
         }
+        rowTooltip = "Double-click to open the folder";
+        row.setHoverOpenGlyph(true);
         row.bindFolder(path);
         const std::size_t count =
             folderTrackCounts != nullptr && index < folderTrackCounts->size() ? (*folderTrackCounts)[index] : 0;
@@ -2466,6 +2693,7 @@ namespace mpdplayer {
         }
         const auto& track = folder->tracks[trackIndex];
         current = hasCurrentTrack && track.uri == currentTrack.uri;
+        rowTooltip = "Double-click to play from this folder (replaces the queue)";
         row.bindTrack(track, static_cast<int>(trackIndex));
         row.bindText("", track.displayTitle(), joinParts({track.displayArtist(), track.album}),
                      formatTime(track.durationSeconds), highlightQuery);
@@ -2482,6 +2710,9 @@ namespace mpdplayer {
       }
       break;
     }
+    }
+    if (!rowTooltip.empty()) {
+      setSlotTooltip(item, rowTooltip);
     }
     const std::string rowKey = keyForIndex(index);
     row.setFocused(focusRingVisible && focusIndex && *focusIndex == index);
