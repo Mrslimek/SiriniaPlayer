@@ -25,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <set>
 #include <unordered_set>
 #include <vector>
@@ -44,6 +45,7 @@ class Label;
 class Node;
 class Renderer;
 class Slider;
+class Toggle;
 class ToplevelSurface;
 
 namespace mpdplayer {
@@ -317,6 +319,12 @@ namespace mpdplayer {
     void hideVolumePopup();
     void scheduleVolumePopupHide();
     void refreshVolumePopup();
+    // Audio-outputs popup (playback bar, click-toggle): independent
+    // per-output switches, refreshed in place on OutputsUpdate.
+    void showOutputsPopup(bool requestLoad = true);
+    void hideOutputsPopup();
+    void toggleOutputsPopup();
+    void refreshOutputsPopup();
     void sidebarHandlePressed(float sceneX);
     void sidebarHandleMoved(float sceneX);
     // Tooltip host side: the lib only stores tooltip text on the
@@ -456,6 +464,7 @@ namespace mpdplayer {
     DatabaseUpdateState m_databaseUpdateState = DatabaseUpdateState::Idle;
     // Debug/testing aids: MPDPLAYER_START_PAGE, MPDPLAYER_TEST_OPEN_ALBUM,
     // MPDPLAYER_TEST_ARTIST and MPDPLAYER_TEST_FOLDER.
+    bool m_testOutputsPopup = false;
     std::string m_testOpenAlbum;
     std::string m_testPlaylist;
     std::string m_testArtist;
@@ -614,6 +623,13 @@ namespace mpdplayer {
     Node* m_volumePopupNode = nullptr;
     bool m_volumePopupVisible = false;
     bool m_volumePopupShowPending = false;
+    Button* m_outputsButton = nullptr;
+    std::unique_ptr<Node> m_outputsPopupWidget;
+    std::unique_ptr<Node> m_outputsPopupOverlayWidget;
+    Node* m_outputsPopupNode = nullptr;
+    Node* m_outputsPopupOverlayNode = nullptr;
+    bool m_outputsPopupVisible = false;
+    std::vector<std::pair<int, Toggle*>> m_outputsPopupToggles;
     std::unique_ptr<Node> m_menuWidget;
     std::unique_ptr<Node> m_menuOverlayWidget;
     Node* m_menuNode = nullptr;

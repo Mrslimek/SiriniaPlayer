@@ -284,7 +284,7 @@ namespace mpdplayer {
       m_idleFd.store(client.socketFd());
       while (m_running.load() && m_endpointGeneration.load() == generation) {
         std::string idleError;
-        if (!client.sendIdleStoredPlaylist(idleError)) {
+        if (!client.sendIdleSubscriptions(idleError)) {
           break;
         }
         const unsigned mask = client.recvIdle();
@@ -293,6 +293,11 @@ namespace mpdplayer {
         }
         if ((mask & MPD_IDLE_STORED_PLAYLIST) != 0) {
           enqueue(Job{.kind = JobKind::SyncPlaylists, .a = 1});
+        }
+        if ((mask & MPD_IDLE_OUTPUT) != 0) {
+          // Another client changed the outputs list: refetch so the
+          // cached list (settings toggles, devices popup) stays true.
+          enqueue(Job{.kind = JobKind::LoadOutputs});
         }
         if (mask == 0) {
           break;
@@ -1058,14 +1063,15 @@ namespace mpdplayer {
       return;
     }
     case JobKind::SetOutputEnabled: {
-      if (m_client.setOutputEnabled(static_cast<unsigned>(job.a), job.b != 0, error)) {
-        WorkerUpdate update;
-        update.kind = WorkerUpdate::Kind::OutputsUpdate;
-        update.outputsOk = m_client.fetchOutputs(update.outputs, error);
-        post(std::move(update));
-      } else {
-        kLog.warn("MPD command failed: {}", error);
+      if (!m_client.setOutputEnabled(static_cast<unsigned>(job.a), job.b != 0, error)) {
+        kLog.warn("failed to change audio output {}: {}", job.a, error);
       }
+      // Always re-fetch authoritative states (also resets a toggle
+      // whose change was rejected, e.g. by server permissions).
+      WorkerUpdate update;
+      update.kind = WorkerUpdate::Kind::OutputsUpdate;
+      update.outputsOk = m_client.fetchOutputs(update.outputs, error);
+      post(std::move(update));
       return;
     }
     case JobKind::Next:
@@ -1457,8 +1463,8 @@ namespace mpdplayer {
     m_mockPlaying = false;
     m_mockElapsed = 42.0;
     m_mockOutputs = {
-        AudioOutputInfo{.id = 0, .name = "Mock output", .plugin = "mock", .enabled = true},
-        AudioOutputInfo{.id = 1, .name = "Headphones", .plugin = "mock", .enabled = false},
+        AudioOutputInfo{.id = 0, .name = "Server speakers", .plugin = "pulse", .enabled = true},
+        AudioOutputInfo{.id = 1, .name = "HTTP stream", .plugin = "httpd", .enabled = false},
     };
     m_mockReady = true;
   }

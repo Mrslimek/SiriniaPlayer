@@ -226,11 +226,11 @@ namespace mpdplayer {
     return songs >= 0;
   }
 
-  bool MpdClient::sendIdleStoredPlaylist(std::string& error) {
+  bool MpdClient::sendIdleSubscriptions(std::string& error) {
     if (!ensureOk(error)) {
       return false;
     }
-    if (mpd_send_idle_mask(m_connection, MPD_IDLE_STORED_PLAYLIST)) {
+    if (mpd_send_idle_mask(m_connection, static_cast<mpd_idle>(MPD_IDLE_STORED_PLAYLIST | MPD_IDLE_OUTPUT))) {
       return true;
     }
     error = errorMessage();
@@ -573,11 +573,18 @@ namespace mpdplayer {
   }
 
   bool MpdClient::setOutputEnabled(unsigned id, bool enabled, std::string& error) {
+    if (m_connection == nullptr) {
+      error = "not connected to MPD";
+      return false;
+    }
     const bool ok = enabled ? mpd_run_enable_output(m_connection, id) : mpd_run_disable_output(m_connection, id);
-    if (ensureOk(error) && ok) {
+    if (ok && ensureOk(error)) {
       return true;
     }
     error = errorMessage();
+    // Clear the sticky server error (e.g. permission denied) so the
+    // caller can immediately re-fetch authoritative output states.
+    (void)mpd_connection_clear_error(m_connection);
     return false;
   }
 

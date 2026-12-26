@@ -36,6 +36,7 @@ namespace {
   bool g_lastOperationSeen = false;
   std::string g_lastOperationLabel;
   bool g_playlistEventSeen = false;
+  std::optional<std::vector<AudioOutputInfo>> g_outputs;
 
   bool pumpUntil(const std::function<bool()>& done, int timeoutMs = 8000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -115,6 +116,8 @@ int main() {
       g_lastOperationSeen = true;
       g_lastOperationOk = update.operationOk;
       g_lastOperationLabel = update.operationLabel;
+    } else if (update.kind == WorkerUpdate::Kind::OutputsUpdate && update.outputsOk) {
+      g_outputs = std::move(update.outputs);
     }
   });
   worker.configureEndpoint(host, port, "");
@@ -223,6 +226,32 @@ int main() {
   worker.deletePlaylist("ExternallyRenamed");
   CHECK(pumpUntil(
       [] { return !libraryHas("TestPL2") && !libraryHas("SavedQ") && !libraryHas("ExternallyRenamed"); }));
+
+  // Baseline outputs load (single null output in the sandbox).
+  worker.loadOutputs();
+  CHECK(pumpUntil([] { return g_outputs.has_value() && g_outputs->size() == 1 && (*g_outputs)[0].enabled; }));
+
+  // Cross-client output sync: toggle the sandbox null output through
+  // a second connection; the worker's idle output subscription must
+  // deliver a fresh OutputsUpdate without any manual reload request.
+  {
+    MpdClient external;
+    std::string externalError;
+    CHECK(external.connect(host, port, "", 2500, externalError));
+    g_outputs.reset();
+    CHECK(external.setOutputEnabled(0, false, externalError));
+    external.disconnect();
+  }
+  CHECK(pumpUntil([] { return g_outputs.has_value() && g_outputs->size() == 1 && !(*g_outputs)[0].enabled; }, 12000));
+  {
+    MpdClient external;
+    std::string externalError;
+    CHECK(external.connect(host, port, "", 2500, externalError));
+    g_outputs.reset();
+    CHECK(external.setOutputEnabled(0, true, externalError));
+    external.disconnect();
+  }
+  CHECK(pumpUntil([] { return g_outputs.has_value() && g_outputs->size() == 1 && (*g_outputs)[0].enabled; }, 12000));
 
   worker.stop();
   return testharness::report("mpd-playlists");

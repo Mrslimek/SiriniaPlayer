@@ -664,6 +664,9 @@ namespace mpdplayer {
     if (const char* playlist = std::getenv("MPDPLAYER_TEST_PLAYLIST"); playlist != nullptr && playlist[0] != '\0') {
       m_testPlaylist = playlist;
     }
+    if (std::getenv("MPDPLAYER_TEST_OUTPUTS_POPUP") != nullptr) {
+      m_testOutputsPopup = true;
+    }
     if (const char* folder = std::getenv("MPDPLAYER_TEST_FOLDER"); folder != nullptr && folder[0] != '\0') {
       m_testFolder = folder;
       m_folderPath = folder;
@@ -1420,6 +1423,9 @@ namespace mpdplayer {
       if (m_settingsDialogOpen) {
         m_rebuildRequested = true;
         requestLayout();
+      }
+      if (m_outputsPopupVisible) {
+        refreshOutputsPopup();
       }
       break;
     }
@@ -3291,6 +3297,7 @@ namespace mpdplayer {
     if (m_settingsDialogOpen) {
       return;
     }
+    hideOutputsPopup();
     if (m_globalSearchOpen) {
       closeGlobalSearch();
     }
@@ -4102,7 +4109,7 @@ namespace mpdplayer {
       }
       return;
     }
-    if (!m_setupDialogOpen && !m_promptOpen && event.pressed && !event.preedit && matchesBinding(m_bindGlobalSearch, event)) {
+    if (!m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible && event.pressed && !event.preedit && matchesBinding(m_bindGlobalSearch, event)) {
       toggleGlobalSearch();
       return;
     }
@@ -4128,13 +4135,18 @@ namespace mpdplayer {
       closeSettingsDialog();
       return;
     }
+    if (m_outputsPopupVisible && event.pressed && !event.preedit &&
+        (event.sym == XKB_KEY_Escape || matchesBinding(m_bindBack, event))) {
+      hideOutputsPopup();
+      return;
+    }
     // Start typing anywhere outside a text field to jump straight into
     // the current page's search field; the character is delivered there
     // by the dispatch below. Keys already bound to actions keep their
     // shortcuts, and pages without a search field are unaffected.
     const bool boundToAction = matchesBinding(m_bindTogglePause, event) || matchesBinding(m_bindNext, event) ||
         matchesBinding(m_bindPrevious, event) || matchesBinding(m_bindBack, event);
-    if (!boundToAction && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_globalSearchOpen && !m_searchFieldFocused &&
+    if (!boundToAction && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible && !m_globalSearchOpen && !m_searchFieldFocused &&
         m_searchInput != nullptr && event.pressed &&
         !event.preedit && event.utf32 >= 0x21 && event.utf32 != 0x7f &&
         (event.modifiers & kStrictBindingMods) == 0) {
@@ -4161,13 +4173,13 @@ namespace mpdplayer {
           return;
         }
       }
-    } else if (m_searchFieldFocused && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen) {
+    } else if (m_searchFieldFocused && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible) {
       if (event.pressed && !event.preedit && matchesBinding(m_bindBack, event)) {
         clearActiveSearch();
         setSearchExpanded(false);
         return;
       }
-    } else if (!m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen) {
+    } else if (!m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible) {
       if (event.pressed && !event.preedit) {
         bool handled = true;
         if (matchesBinding(m_bindTogglePause, event)) {

@@ -1,6 +1,7 @@
 #include "app/application.hpp"
 
 #include "cursor-shape-v1-client-protocol.h"
+#include "core/deferred_call.h"
 #include "render/core/renderer.h"
 #include "render/scene/input_area.h"
 #include "ui/builders.h"
@@ -2932,6 +2933,7 @@ namespace mpdplayer {
     // state is reset by setSceneRoot below and re-arms on next motion).
     dismissTooltipPopup();
     hideVolumePopup();
+    hideOutputsPopup();
     hideEntityMenu();
     // Detach the persistent playback bar from the outgoing scene so
     // it survives this rebuild untouched (no re-measure, no shift).
@@ -2956,6 +2958,7 @@ namespace mpdplayer {
       m_consumeButton = nullptr;
       m_queueButton = nullptr;
       m_volumeButton = nullptr;
+      m_outputsButton = nullptr;
       m_progressBar = nullptr;
       m_nowArtwork = nullptr;
       m_nowArtworkPlaceholder = nullptr;
@@ -4792,6 +4795,19 @@ namespace mpdplayer {
             .onLeave = [this] { scheduleVolumePopupHide(); },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
+        // Audio outputs ("devices"): click-toggle popup above the bar
+        // with independent per-output switches (see showOutputsPopup).
+        rightZone->addChild(ui::button({
+            .out = &m_outputsButton,
+            .glyph = "device-speaker",
+            .glyphSize = 18.0F,
+            .variant = ButtonVariant::Ghost,
+            .tooltip = "Audio outputs — choose where playback sounds; click to toggle",
+            .minWidth = 36.0F,
+            .minHeight = 36.0F,
+            .onClick = [this] { toggleOutputsPopup(); },
+            .configure = [](Button& button) { button.setTabStop(false); },
+        }));
         rightZone->addChild(ui::button({
             .out = &m_queueButton,
             .glyph = "list-numbers",
@@ -5700,6 +5716,12 @@ namespace mpdplayer {
         m_inputDispatcher.setFocus(m_promptInput->inputArea());
       }
     }
+    if (m_testOutputsPopup && m_outputsButton != nullptr && !m_outputsPopupVisible) {
+      // Debug aid (MPDPLAYER_TEST_OUTPUTS_POPUP): open once after the
+      // first scene build so the popup can be screenshot-verified.
+      m_testOutputsPopup = false;
+      showOutputsPopup(true);
+    }
   }
 
   std::string Application::tooltipTextOf(InputArea* area) const {
@@ -5946,6 +5968,222 @@ namespace mpdplayer {
     }
     if (m_volumePopupSlider != nullptr && !dragging && m_playback.volume >= 0) {
       m_volumePopupSlider->setValue(static_cast<double>(m_playback.volume));
+    }
+  }
+
+  void Application::toggleOutputsPopup() {
+    if (m_outputsPopupVisible) {
+      hideOutputsPopup();
+    } else {
+      showOutputsPopup(true);
+    }
+  }
+
+  void Application::showOutputsPopup(bool requestLoad) {
+    if (m_outputsButton == nullptr || m_sceneRoot == nullptr || m_renderer == nullptr) {
+      return;
+    }
+    hideOutputsPopup();
+    hideVolumePopup();
+
+    const float sceneW = m_sceneRoot->width();
+    const float sceneH = m_sceneRoot->height();
+
+    auto overlayArea = ui::inputArea({
+        .acceptedButtons = InputArea::buttonMask(BTN_LEFT),
+        .hitShape = InputArea::HitShape::Rect,
+        .width = sceneW,
+        .height = sceneH,
+        .zIndex = 999,
+        .participatesInLayout = false,
+        .onClick = [this](const InputArea::PointerData&) {
+          // Deferred: destroying the popup (and this overlay area)
+          // during click dispatch would free the captured area.
+          DeferredCall::callLater([this] { hideOutputsPopup(); });
+        },
+        .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
+    });
+    m_outputsPopupOverlayNode = static_cast<Node*>(m_sceneRoot->addChild(std::move(overlayArea)));
+
+    auto panel = ui::column({
+        .align = FlexAlign::Stretch,
+        .gap = Style::spaceSm,
+        .fill = colorSpecFromRole(ColorRole::SurfaceContainerHigh),
+        .styleRadius = Style::radiusLg,
+        .border = colorSpecFromRole(ColorRole::OutlineVariant),
+        .width = 300.0F,
+        .participatesInLayout = false,
+        .configure = [](Flex& flex) {
+          flex.setPadding(Style::spaceMd, Style::spaceMd, Style::spaceMd, Style::spaceMd);
+          flex.setRadius(Style::radiusLg);
+          flex.setBorder(colorSpecFromRole(ColorRole::OutlineVariant), Style::borderWidth);
+        },
+    });
+    auto header = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+    header->addChild(ui::glyph({
+        .glyph = "device-speaker",
+        .glyphSize = Style::fontSizeTitle,
+        .color = colorSpecFromRole(ColorRole::Primary),
+    }));
+    header->addChild(ui::label({
+        .text = "Audio outputs",
+        .fontSize = Style::fontSizeBody,
+        .fontWeight = FontWeight::SemiBold,
+        .color = colorSpecFromRole(ColorRole::OnSurface),
+        .maxLines = 1,
+        .flexGrow = 1.0F,
+        .configure = [](Label& label) { label.setUseMarkup(false); },
+    }));
+    panel->addChild(std::move(header));
+    panel->addChild(ui::separator({}));
+
+    m_outputsPopupToggles.clear();
+    if (!m_audioOutputsLoaded) {
+      panel->addChild(ui::label({
+          .text = m_audioOutputsError.empty() ? "Loading audio outputs…" : m_audioOutputsError,
+          .fontSize = Style::fontSizeBody,
+          .color = colorSpecFromRole(m_audioOutputsError.empty() ? ColorRole::OnSurfaceVariant : ColorRole::Error),
+          .maxLines = 2,
+      }));
+    } else if (m_audioOutputs.empty()) {
+      panel->addChild(ui::label({
+          .text = "No audio outputs reported by the server.",
+          .fontSize = Style::fontSizeBody,
+          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+          .maxLines = 2,
+      }));
+    } else {
+      for (const AudioOutputInfo& output : m_audioOutputs) {
+        auto row = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+        auto texts = ui::column({.align = FlexAlign::Stretch, .gap = Style::spaceXs, .flexGrow = 1.0F});
+        texts->addChild(ui::label({
+            .text = output.name,
+            .fontSize = Style::fontSizeBody,
+            .fontWeight = FontWeight::Medium,
+            .color = colorSpecFromRole(ColorRole::OnSurface),
+            .maxLines = 1,
+        }));
+        if (!output.plugin.empty()) {
+          texts->addChild(ui::label({
+              .text = output.plugin,
+              .fontSize = Style::fontSizeCaption,
+              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              .maxLines = 1,
+          }));
+        }
+        row->addChild(std::move(texts));
+        Toggle* toggleRaw = nullptr;
+        const int outputId = output.id;
+        row->addChild(ui::toggle({
+            .out = &toggleRaw,
+            .checkedImmediate = output.enabled,
+            .onChange = [this, outputId](bool value) { m_worker.setOutputEnabled(outputId, value); },
+        }));
+        if (toggleRaw != nullptr) {
+          m_outputsPopupToggles.emplace_back(output.id, toggleRaw);
+        }
+        panel->addChild(std::move(row));
+      }
+      panel->addChild(ui::label({
+          .text = "Outputs are independent: playback can sound through several at once.",
+          .fontSize = Style::fontSizeCaption,
+          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+          .maxLines = 2,
+      }));
+    }
+    panel->measure(*m_renderer, LayoutConstraints::unconstrained());
+    const float popupW = panel->width();
+    const float popupH = panel->height();
+
+    auto area = ui::inputArea({
+        .acceptedButtons = 0,
+        .hitShape = InputArea::HitShape::Rect,
+        .width = popupW,
+        .height = popupH,
+        .zIndex = 1000,
+        .participatesInLayout = false,
+        .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
+    });
+    area->addChild(std::move(panel));
+    m_outputsPopupNode = static_cast<Node*>(m_sceneRoot->addChild(std::move(area)));
+    m_outputsPopupNode->layout(*m_renderer);
+
+    float anchorX = 0.0F;
+    float anchorY = 0.0F;
+    Node::mapToScene(m_outputsButton, 0.0F, 0.0F, anchorX, anchorY);
+    const float x = std::clamp(anchorX + m_outputsButton->width() * 0.5F - popupW * 0.5F, 4.0F,
+                               std::max(4.0F, sceneW - popupW - 4.0F));
+    float y = anchorY - popupH - 8.0F;
+    if (y < 4.0F) {
+      y = anchorY + m_outputsButton->height() + 8.0F;
+    }
+    y = std::clamp(y, 4.0F, std::max(4.0F, sceneH - popupH - 4.0F));
+    m_outputsPopupNode->setPosition(x, y);
+
+    m_outputsPopupVisible = true;
+    if (m_outputsButton != nullptr) {
+      m_outputsButton->setSelected(true);
+    }
+    if (requestLoad) {
+      m_worker.loadOutputs();
+    }
+    requestLayout();
+  }
+
+  void Application::hideOutputsPopup() {
+    m_outputsPopupVisible = false;
+    m_outputsPopupToggles.clear();
+    if (m_outputsPopupNode != nullptr && m_outputsPopupNode->parent() != nullptr) {
+      m_outputsPopupWidget = m_outputsPopupNode->parent()->removeChild(m_outputsPopupNode);
+    }
+    if (m_outputsPopupOverlayNode != nullptr && m_outputsPopupOverlayNode->parent() != nullptr) {
+      m_outputsPopupOverlayWidget = m_outputsPopupOverlayNode->parent()->removeChild(m_outputsPopupOverlayNode);
+    }
+    m_outputsPopupWidget.reset();
+    m_outputsPopupOverlayWidget.reset();
+    m_outputsPopupNode = nullptr;
+    m_outputsPopupOverlayNode = nullptr;
+    if (m_outputsButton != nullptr) {
+      m_outputsButton->setSelected(false);
+    }
+  }
+
+  void Application::refreshOutputsPopup() {
+    if (!m_outputsPopupVisible || m_outputsButton == nullptr || m_sceneRoot == nullptr || m_renderer == nullptr) {
+      return;
+    }
+    if (!m_audioOutputsLoaded) {
+      // Loading -> error/loaded transitions need a freshly built popup.
+      if (!m_outputsPopupToggles.empty() || !m_audioOutputsError.empty()) {
+        hideOutputsPopup();
+        showOutputsPopup(false);
+      }
+      return;
+    }
+    bool sameIds = m_outputsPopupToggles.size() == m_audioOutputs.size();
+    if (sameIds) {
+      for (std::size_t i = 0; i < m_audioOutputs.size(); ++i) {
+        if (m_outputsPopupToggles[i].first != m_audioOutputs[i].id) {
+          sameIds = false;
+          break;
+        }
+      }
+    }
+    if (!sameIds) {
+      hideOutputsPopup();
+      showOutputsPopup(false);
+      return;
+    }
+    for (const auto& [id, toggle] : m_outputsPopupToggles) {
+      if (toggle == nullptr) {
+        continue;
+      }
+      for (const AudioOutputInfo& output : m_audioOutputs) {
+        if (output.id == id) {
+          toggle->setCheckedImmediate(output.enabled);
+          break;
+        }
+      }
     }
   }
 
@@ -6237,6 +6475,10 @@ namespace mpdplayer {
                                   : m_playback.volume < 50 ? "volume"
                                   : m_playback.volume < 100 ? "volume-2"
                                                            : "volume-3");
+    }
+    if (m_outputsButton != nullptr) {
+      m_outputsButton->setSelected(m_outputsPopupVisible);
+      m_outputsButton->setEnabled(m_playback.connected || m_library.connected || m_playback.mock || m_library.mock);
     }
 
     double total = m_playback.totalSeconds;

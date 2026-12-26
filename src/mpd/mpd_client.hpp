@@ -80,8 +80,9 @@ namespace mpdplayer {
     [[nodiscard]] bool playlistExists(const std::string& name);
 
     // Idle subscription (dedicated connection, worker idle thread):
-    // block in recvIdle() until a stored playlist changes.
-    bool sendIdleStoredPlaylist(std::string& error);
+    // block in recvIdle() until a stored playlist or an audio
+    // output changes.
+    bool sendIdleSubscriptions(std::string& error);
     // Event mask, or 0 on error/interrupt. Blocks until MPD answers.
     [[nodiscard]] unsigned recvIdle();
     [[nodiscard]] int socketFd() const;

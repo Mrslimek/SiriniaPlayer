@@ -131,6 +131,15 @@ to 2.22 in this phase or implement modes via older equivalents
 
 ## 3. Phase B — Outputs ("devices") button in the playback bar
 
+> **Status (2026-12-25): implemented, uncommitted** (on top of
+> `5288793`). Click-toggle popup above the bar with independent
+> per-output switches, refreshed in place from `OutputsUpdate`;
+> Settings → Playback keeps its toggles on the same state/job. The
+> outputs list is server truth (no persisted destination, no mode
+> presets): an `idle output` subscription keeps Sirinia's cache fresh
+> when other clients change outputs. Manual click-through pending
+> user verification.
+
 Goal: the list of MPD server outputs one click from the transport.
 
 - New bar button (next to the volume button), glyph for output/engine

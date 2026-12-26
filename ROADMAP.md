@@ -201,7 +201,8 @@ controls beyond MPRIS, optional tray.
 
 ## Phase 12. Audio and Quality of Life — Partial
 
-Done: volume (hover popup), audio-output management, format/duration
+Done: volume (hover popup), audio-output management (Settings toggles
+plus a click-toggle devices popup in the playback bar), format/duration
 info in track details.
 
 Planned: filtering options beyond search (header sort menus on the
