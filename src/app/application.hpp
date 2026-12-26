@@ -32,7 +32,7 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #ifndef SIRINIA_VERSION
-#define SIRINIA_VERSION "0.0.2" // fallback; meson defines it from project version
+#define SIRINIA_VERSION "0.0.3" // fallback; meson defines it from project version
 #endif
 
 class Button;

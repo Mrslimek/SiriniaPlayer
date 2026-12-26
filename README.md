@@ -63,7 +63,7 @@ plus the library's own `MPDPLAYER_APP_ASSETS_DIR` /
 
 ## Versioning
 
-Three-part scheme `MAJOR.MINOR.PATCH` (current: **0.0.2**):
+Three-part scheme `MAJOR.MINOR.PATCH` (current: **0.0.3**):
 
 - `PATCH` increments after **every merge to master** — the version
   landing on master always bumps it by one (`0.0.1` → `0.0.2` → ...).
