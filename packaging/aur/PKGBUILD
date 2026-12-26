@@ -1,0 +1,74 @@
+# Maintainer: Viktor Reentovich <viktorr9546@gmail.com>
+
+pkgname=sirinia-git
+pkgver=0.0.3.r84.366d655
+pkgrel=1
+pkgdesc="Wayland MPD music player built on vendored noctalia-ui"
+arch=('x86_64')
+url="https://github.com/Mrslimek/SiriniaPlayer"
+license=('MIT')
+depends=(
+  'cairo'
+  'curl'
+  'fontconfig'
+  'freetype2'
+  'gcc-libs'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'glycin'
+  'harfbuzz'
+  'libglvnd'
+  'libjxl'
+  'libmpdclient>=2.23'
+  'libwebp'
+  'libxkbcommon'
+  'librsvg'
+  'pango'
+  'wayland'
+)
+makedepends=(
+  'gcc'
+  'git'
+  'meson'
+  'ninja'
+  'nlohmann-json'
+  'pkgconf'
+  'stb'
+  'wayland-protocols'
+)
+optdepends=(
+  'mpd: the MPD server Sirinia controls'
+)
+provides=('sirinia')
+conflicts=('sirinia')
+source=("git+https://github.com/Mrslimek/SiriniaPlayer.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$srcdir/SiriniaPlayer"
+  local _base_version
+  _base_version=$(awk -F "'" '/^[[:space:]]*version:/ {print $2; exit}' meson.build)
+  printf '%s.r%s.%s' "$_base_version" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$srcdir/SiriniaPlayer"
+  if command -v arch-meson >/dev/null 2>&1; then
+    arch-meson build
+  else
+    meson setup --prefix=/usr build
+  fi
+  meson compile -C build
+}
+
+check() {
+  cd "$srcdir/SiriniaPlayer"
+  meson test -C build --print-errorlogs
+}
+
+package() {
+  cd "$srcdir/SiriniaPlayer"
+  meson install -C build --destdir "$pkgdir"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
