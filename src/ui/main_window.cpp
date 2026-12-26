@@ -2170,6 +2170,8 @@ namespace mpdplayer {
     row.setFocused(false);
     row.setShowDragHandle(false);
     row.setOpacity(1.0F);
+    // Pooled-row reset: ArtistGrouped track rows re-indent below.
+    row.setPadding(6.0F, 12.0F);
     if (mode != selectedMode) {
       selectedMode = mode;
       selectedKey.clear();
@@ -2364,6 +2366,8 @@ namespace mpdplayer {
       } else {
         current = hasCurrentTrack && item.track.uri == currentTrack.uri;
         row.bindTrack(item.track, static_cast<int>(index));
+        // Indented under the album header row (grouped artist page).
+        row.setPadding(6.0F, 12.0F, 6.0F, 48.0F);
         row.setShowMenu(true);
         row.m_onShowMenu = [this, track = item.track](Node* anchor, float offX, float offY) {
           if (onShowTrackMenu) {
@@ -3830,225 +3834,20 @@ namespace mpdplayer {
         break;
       }
 
-      // Tracks grouped by album into bordered cards: each album's
-      // header row (cover, bold title, year/count, its own Play and
-      // collapse chevron) sits on top of its indented track list, so
-      // the album -> tracks hierarchy reads at a glance. Rows are the
-      // same TrackRow widgets/callbacks the adapter used; only the
-      // container layout is new. Clicking a header opens the album.
-      auto artistScroll = ui::scrollView({.state = &m_artistScrollState, .flexGrow = 1.0F});
-      // Explicit content width (window minus rail and page padding) so
-      // the album cards span the viewport instead of shrink-wrapping
-      // to their widest row.
-      const float artistContentWidth = std::max(200.0F, w - m_sidebarWidth - 40.0F);
-      Flex* sections = static_cast<Flex*>(artistScroll->content()->addChild(ui::column({
-          .align = FlexAlign::Stretch,
-          .gap = 14.0F,
-          .width = artistContentWidth,
-      })));
-      content->addChild(std::move(artistScroll));
-
-      // All manual rows of this page, for single-click selection
-      // (wrappers capture it by shared_ptr so it outlives buildScene
-      // exactly as long as the wrappers do).
-      auto artistRows = std::make_shared<std::vector<TrackRow*>>();
-      const auto makeRow = [this, &artistRows](const std::function<void(TrackRow&)>& configure) {
-        auto row = std::make_unique<TrackRow>();
-        artistRows->push_back(row.get());
-        row->m_onPlay = m_listAdapter->onPlayTrack;
-        row->m_onPlayArtist = m_listAdapter->onPlayArtist;
-        row->m_onPlayAlbum = m_listAdapter->onPlayAlbumUris;
-        row->m_onToggleAlbum = m_listAdapter->onToggleAlbum;
-        row->m_onPlayQueuePos = m_listAdapter->onPlayQueuePos;
-        row->m_onDelete = m_listAdapter->onDeleteQueuePos;
-        row->m_onMove = m_listAdapter->onMoveQueuePos;
-        row->setShowQueueButtons(false, -1, 0);
-        row->setShowExtra(false);
-        row->setShowMenu(false);
-        configure(*row);
-        return row;
-      };
-      // VirtualListView slots gave rows hover state via a wrapping
-      // InputArea; manual container rows need the same: wrap each row
-      // in a hover area sized to the row (measured first), driving
-      // setStateColors on enter/leave. Header wrappers also activate
-      // (open the album) on click, like list activation did.
-      const auto wrapHoveredRow = [this, artistContentWidth, artistRows](std::unique_ptr<TrackRow> row, float indent,
-                                         const std::function<void()>& onActivate, bool hoverVisual = true,
-                                         bool current = false) {
-        TrackRow* rowRaw = row.get();
-        rowRaw->setCurrentPlaying(m_playback.state == PlayState::Play);
-        rowRaw->setStateColors(current, false);
-        float rowW = artistContentWidth - 12.0F - indent;
-        float rowH = 54.0F;
-        if (m_renderer != nullptr) {
-          const LayoutSize natural = row->measure(*m_renderer, LayoutConstraints::unconstrained());
-          rowH = natural.height;
-          row->setSize(rowW, rowH);
-        }
-        auto area = ui::inputArea({
-            .acceptedButtons = InputArea::buttonMask({BTN_LEFT, BTN_RIGHT}),
-            .cursorShape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER,
-            .hitShape = InputArea::HitShape::Rect,
-            .width = rowW,
-            .height = rowH,
-            .onEnter = [rowRaw, hoverVisual](const InputArea::PointerData&) {
-              if (hoverVisual) {
-                rowRaw->setHovered(true);
-              }
-            },
-            .onLeave = [rowRaw, hoverVisual]() {
-              if (hoverVisual) {
-                rowRaw->setHovered(false);
-              }
-            },
-            .onClick = [rowRaw, artistRows, onActivate](const InputArea::PointerData& data) {
-              // Single click selects (highlights) this row; the
-              // activate lambda holds the double-click gate.
-              for (TrackRow* other : *artistRows) {
-                if (other != rowRaw) {
-                  other->setSelected(false);
-                }
-              }
-              rowRaw->setSelected(true);
-              if (data.button == BTN_RIGHT) {
-                if (rowRaw->m_onShowMenu) {
-                  rowRaw->m_onShowMenu(rowRaw, data.localX, data.localY);
-                }
-                return;
-              }
-              if (onActivate) {
-                onActivate();
-              }
-            },
-            .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
-        });
-        area->addChild(std::move(row));
-        return area;
-      };
-      const auto bindRowArtwork = [this](TrackRow& row, const Track& track) {
-        if (m_renderer == nullptr) {
-          return;
-        }
-        std::string artPath;
-        if (m_listAdapter->artPathForTrack) {
-          artPath = m_listAdapter->artPathForTrack(track);
-        }
-        if (artPath.empty() && m_listAdapter->onNeedsArtworkForTrack) {
-          m_listAdapter->onNeedsArtworkForTrack(track);
-        }
-        row.bindArtwork(*m_renderer, artPath);
-      };
-
-      const Track* nowTrack = nullptr;
-      if (m_playback.current.has_value()) {
-        nowTrack = &*m_playback.current;
-      } else if (m_playback.songPos >= 0 && m_playback.songPos < static_cast<int>(m_playback.queue.size())) {
-        nowTrack = &m_playback.queue[static_cast<std::size_t>(m_playback.songPos)];
-      }
-      const bool nowPlaying = m_playback.state == PlayState::Play;
-      const auto albumIsCurrent = [nowTrack](const Album* album) {
-        if (nowTrack == nullptr || album == nullptr) {
-          return false;
-        }
-        for (const Track& track : album->tracks) {
-          if (track.uri == nowTrack->uri) {
-            return true;
-          }
-        }
-        return false;
-      };
-
-      Flex* currentTracks = nullptr;
-      for (const ArtistGroupedItem& item : m_artistGroupedItems) {
-        if (item.isHeader && item.album != nullptr) {
-          auto container = ui::column({
-              .align = FlexAlign::Stretch,
-              .gap = 4.0F,
-              .paddingV = 8.0F,
-              .paddingH = 6.0F,
-              .fill = colorSpecFromRole(ColorRole::SurfaceContainerLow),
-              .styleRadius = Style::radiusMd,
-              .border = colorSpecFromRole(ColorRole::OutlineVariant),
-              .fillWidth = true,
-          });
-          Flex* containerRaw = container.get();
-          auto headerRow = makeRow([&](TrackRow& row) {
-            row.m_albumHeaderUris = item.albumUris;
-            row.m_headerAlbumKey = item.album->key;
-            row.setExtraCollapsed(item.collapsed);
-            row.setShowExtra(true);
-            row.bindText("",
-                         item.album->title,
-                         joinParts({item.album->year > 0 ? std::to_string(item.album->year) : std::string{},
-                                    std::format("{} Song{}", item.albumUris.size(),
-                                                item.albumUris.size() == 1 ? "" : "s")}),
-                         "",
-                         "");
-            row.setTitleBold(true);
-            row.setShowMenu(true);
-            row.m_onShowMenu = [this, album = item.album](Node* anchor, float offX, float offY) {
-              if (m_listAdapter->onShowAlbumMenu) {
-                m_listAdapter->onShowAlbumMenu(album, anchor, offX, offY);
-              }
-            };
-            row.showLeadGlyph(nullptr);
-            row.showArtwork(true);
-            bindRowArtwork(row, item.track);
-            row.setShowPlay(!(albumIsCurrent(item.album) && nowPlaying));
-          });
-          containerRaw->addChild(wrapHoveredRow(std::move(headerRow),
-                                                0.0F,
-                                                [this, albumKey = item.album->key]() {
-                                                  if (!activationAllowed("album:" + albumKey)) {
-                                                    return;
-                                                  }
-                                                  if (m_listAdapter->onOpenAlbum) {
-                                                    m_listAdapter->onOpenAlbum(albumKey, true);
-                                                  }
-                                                },
-                                                false, albumIsCurrent(item.album)));
-          if (!item.collapsed) {
-            auto tracksColumn = ui::column({
-                .align = FlexAlign::Stretch,
-                .gap = 2.0F,
-                .configure = [](Flex& flex) { flex.setPadding(0.0F, 8.0F, 0.0F, 28.0F); },
-            });
-            currentTracks = static_cast<Flex*>(containerRaw->addChild(std::move(tracksColumn)));
-          } else {
-            currentTracks = nullptr;
-          }
-          sections->addChild(std::move(container));
-        } else if (currentTracks != nullptr) {
-          auto trackRow = makeRow([&](TrackRow& row) {
-            row.bindTrack(item.track, -1);
-            const std::string indexText = item.track.trackNumber > 0 ? std::to_string(item.track.trackNumber) : "";
-            row.bindText(indexText,
-                         item.track.displayTitle(),
-                         joinParts({item.track.displayArtist(), item.track.album}),
-                         formatTime(item.track.durationSeconds),
-                         "");
-            row.showLeadGlyph(nullptr);
-            row.showArtwork(true);
-            bindRowArtwork(row, item.track);
-            row.setShowPlay(false);
-            row.setShowMenu(true);
-            row.m_onShowMenu = [this, track = item.track](Node* anchor, float offX, float offY) {
-              if (m_listAdapter->onShowTrackMenu) {
-                m_listAdapter->onShowTrackMenu(track, -1, anchor, offX, offY);
-              }
-            };
-          });
-          currentTracks->addChild(wrapHoveredRow(std::move(trackRow), 36.0F, [this, track = item.track]() {
-            if (!activationAllowed("track:" + track.uri)) {
-              return;
-            }
-            if (m_listAdapter->onPlayTrack) {
-              m_listAdapter->onPlayTrack(track, -1);
-            }
-          }, true, nowTrack != nullptr && item.track.uri == nowTrack->uri));
-        }
-      }
+      // Grouped album/track list on the same virtualized
+      // VirtualListView + TrackListAdapter the Tracks page uses
+      // (bug #2): album headers are taller adapter rows (bold title,
+      // Play button, collapse chevron; double-click opens the
+      // album), tracks are indented rows below them. Pooling means
+      // only the visible window is built/laid out/painted, and
+      // artwork arrivals rebind single rows via notifyItemChanged
+      // instead of rebuilding the scene. The bordered-card visuals
+      // of the manual build were dropped for this proven path.
+      m_listAdapter->mode = TrackListMode::ArtistGrouped;
+      m_listAdapter->highlightQuery.clear();
+      m_listAdapter->artistItems = &m_artistGroupedItems;
+      m_listAdapter->currentQueuePos = -1;
+      content->addChild(makeList(m_artistScrollState));
       break;
     }
     case Page::Playlists: {

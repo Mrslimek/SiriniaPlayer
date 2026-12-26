@@ -165,7 +165,18 @@ the next investigation.
 
 ## 2. Artist page is laggy for artists with many tracks
 
-- **Status:** Open (reported 2026-12-20, `polishing`).
+- **Status:** Fixed 2026-12-27 on `fix/backlog` (visual check
+  pending). The artist page returned to the virtualized grouped
+  list (`VirtualListView` + `TrackListAdapter::ArtistGrouped`, the
+  same machinery as the Tracks page): only the visible window is
+  built/laid out/painted, and artwork arrivals rebind single rows
+  via `notifyItemChanged` instead of rebuilding the whole scene
+  per cover. Trade-off: the bordered album cards of the manual
+  build are gone — album headers are taller bold rows (Play +
+  collapse chevron, double-click opens the album) and tracks are
+  indented under them. (A first fix attempt kept the cards with
+  custom spacer-based windowing; it broke scrolling paints and was
+  removed entirely in favor of this proven path.)
 - **Area:** Artist detail page (`Page::ArtistDetail` in
   `src/ui/main_window.cpp`); example: **C418** — 54 tracks across
   2 albums in the reporter's library.

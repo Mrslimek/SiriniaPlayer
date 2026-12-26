@@ -1355,19 +1355,19 @@ namespace mpdplayer {
         m_rebuildRequested = true;
         requestLayout();
       }
-      if (m_page == Page::ArtistDetail) {
-        for (const Track& track : m_artistTracks) {
-          if (track.uri == update.artKey) {
-            m_rebuildRequested = true;
-            requestLayout();
-            break;
-          }
-        }
-      }
       // Refresh every row showing this exact track (keys are per-track;
       // duplicates in a playlist share the URI and still match).
       if (m_listView != nullptr && m_listAdapter != nullptr) {
-        if (m_listAdapter->mode == TrackListMode::Folders && m_listAdapter->folder != nullptr) {
+        if (m_listAdapter->mode == TrackListMode::ArtistGrouped && m_listAdapter->artistItems != nullptr) {
+          // Artist page: header artwork is keyed by the album's first
+          // track, which also appears as a track row — notify both.
+          const auto& items = *m_listAdapter->artistItems;
+          for (std::size_t i = 0; i < items.size(); ++i) {
+            if (items[i].track.uri == update.artKey) {
+              m_listView->notifyItemChanged(i);
+            }
+          }
+        } else if (m_listAdapter->mode == TrackListMode::Folders && m_listAdapter->folder != nullptr) {
           const auto& tracks = m_listAdapter->folder->tracks;
           for (std::size_t i = 0; i < tracks.size(); ++i) {
             if (artKeyForTrack(tracks[i]) == update.artKey) {
