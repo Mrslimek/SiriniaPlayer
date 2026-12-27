@@ -69,6 +69,66 @@ namespace mpdplayer {
     return displayMpdEndpoint(endpoint.host, endpoint.port);
   }
 
+  bool isStreamOutputPlugin(std::string_view plugin) {
+    const auto equalsIgnoreCase = [](std::string_view text, std::string_view expected) {
+      if (text.size() != expected.size()) {
+        return false;
+      }
+      for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        const char lowered = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        if (lowered != expected[i]) {
+          return false;
+        }
+      }
+      return true;
+    };
+    return equalsIgnoreCase(plugin, "httpd") || equalsIgnoreCase(plugin, "shout");
+  }
+
+  std::string outputPluginCaption(std::string_view plugin) {
+    if (isStreamOutputPlugin(plugin)) {
+      return "HTTP stream · " + std::string{plugin};
+    }
+    return std::string{plugin};
+  }
+
+  std::optional<std::string> streamUrlHint(const MpdEndpoint& endpoint, unsigned streamPort,
+                                           std::string_view streamPath) {
+    if (endpoint.host.empty() || isMpdSocketHost(endpoint.host) || streamPort == 0 || streamPort > 65535) {
+      return std::nullopt;
+    }
+    std::string path = trimField(streamPath);
+    while (!path.empty() && path.front() == '/') {
+      path.erase(path.begin());
+    }
+    std::string host = endpoint.host;
+    if (host.front() != '[' && host.find(':') != std::string::npos) {
+      host = "[" + host + "]";
+    }
+    return "http://" + host + ":" + std::to_string(streamPort) + "/" + path;
+  }
+
+  bool isValidStreamUrl(std::string_view url) {
+    std::size_t schemeLength = 0;
+    if (url.starts_with("http://")) {
+      schemeLength = 7;
+    } else if (url.starts_with("https://")) {
+      schemeLength = 8;
+    } else {
+      return false;
+    }
+    for (const char c : url) {
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+        return false;
+      }
+    }
+    const std::string_view rest = url.substr(schemeLength);
+    const std::size_t hostEnd = rest.find_first_of("/?#");
+    const std::string_view hostPart = rest.substr(0, hostEnd);
+    return !hostPart.empty();
+  }
+
   std::string findMpdExecutable(const std::string& pathEnv) {
     std::size_t start = 0;
     while (start <= pathEnv.size()) {

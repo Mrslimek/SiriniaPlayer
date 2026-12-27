@@ -1,5 +1,7 @@
 #include "app/application.hpp"
 
+#include "system/local_stream_player.hpp"
+
 #include "cursor-shape-v1-client-protocol.h"
 #include "core/deferred_call.h"
 #include "render/core/renderer.h"
@@ -2932,7 +2934,6 @@ namespace mpdplayer {
     // The tooltip popup lives in the outgoing scene; drop it (hover
     // state is reset by setSceneRoot below and re-arms on next motion).
     dismissTooltipPopup();
-    hideVolumePopup();
     hideOutputsPopup();
     hideEntityMenu();
     // Detach the persistent playback bar from the outgoing scene so
@@ -2957,7 +2958,6 @@ namespace mpdplayer {
       m_repeatButton = nullptr;
       m_consumeButton = nullptr;
       m_queueButton = nullptr;
-      m_volumeButton = nullptr;
       m_outputsButton = nullptr;
       m_progressBar = nullptr;
       m_nowArtwork = nullptr;
@@ -4778,23 +4778,8 @@ namespace mpdplayer {
             .onClick = [this] { m_worker.setConsume(m_playback.consume == 0); },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
-        // Volume slider lives in a hover popup above this button (see
-        // showVolumePopup), so the bar itself carries only the speaker.
-        rightZone->addChild(ui::button({
-            .out = &m_volumeButton,
-            .glyph = "volume",
-            .glyphSize = 18.0F,
-            .variant = ButtonVariant::Ghost,
-            .tooltip = "Volume — hover to adjust the playback volume",
-            .minWidth = 36.0F,
-            .minHeight = 36.0F,
-            .onEnter = [this] {
-              m_volumePopupHidePending = false;
-              m_volumePopupShowPending = true;
-            },
-            .onLeave = [this] { scheduleVolumePopupHide(); },
-            .configure = [](Button& button) { button.setTabStop(false); },
-        }));
+        // No volume button: loudness is controlled per-app in the
+        // system mixer (PipeWire), not duplicated in the player.
         // Audio outputs ("devices"): click-toggle popup above the bar
         // with independent per-output switches (see showOutputsPopup).
         rightZone->addChild(ui::button({
@@ -4976,6 +4961,8 @@ namespace mpdplayer {
       m_settingsHeadings.clear();
       m_settingsNavButtons.clear();
       m_settingsSearchInput = nullptr;
+      m_streamPortInput = nullptr;
+      m_streamPathInput = nullptr;
       m_settingsNoResults = nullptr;
       m_settingsBodyScroll = nullptr;
 
@@ -5200,6 +5187,50 @@ namespace mpdplayer {
                         .onClick = [this] { openSetupDialog(false); },
                         .configure = [](Button& button) { button.setTabStop(false); },
                     })));
+        settingsRow(cardBody, "Stream port",
+                    "Port of the server's httpd/shout output in its mpd.conf "
+                    "(mpd.streamPort). Press Enter to save.",
+                    endControl(ui::input({
+                        .out = &m_streamPortInput,
+                        .value = m_streamPortText,
+                        .placeholder = "8000",
+                        .width = 170.0F,
+                        .height = Style::controlHeight,
+                        .onChange = [this](const std::string& text) { m_streamPortText = text; },
+                        .onSubmit = [this](const std::string& text) { commitStreamPort(text); },
+                        .submitOnFocusLoss = true,
+                    })));
+        settingsRow(cardBody, "Stream path",
+                    "Client-side path appended to the stream URL hint "
+                    "(mpd.streamPath). Press Enter to save.",
+                    endControl(ui::input({
+                        .out = &m_streamPathInput,
+                        .value = m_streamPathText,
+                        .placeholder = "mpd.flac",
+                        .width = 170.0F,
+                        .height = Style::controlHeight,
+                        .onChange = [this](const std::string& text) { m_streamPathText = text; },
+                        .onSubmit = [this](const std::string& text) { commitStreamPath(text); },
+                        .submitOnFocusLoss = true,
+                    })));
+        {
+          const bool hasStreamOutput =
+              std::ranges::any_of(m_audioOutputs, [](const AudioOutputInfo& output) {
+                return isStreamOutputPlugin(output.plugin);
+              });
+          const auto streamUrl = streamUrlHint(effectiveEndpoint, m_streamPort, m_streamPath);
+          const std::string streamUrlText =
+              streamUrl.has_value() ? *streamUrl
+                                    : hasStreamOutput ? "— (socket endpoint)"
+                                                      : "No stream output on the server";
+          settingsRow(cardBody, "HTTP stream URL",
+                      "Built from the endpoint host plus the stream port/path above. "
+                      "The server's mpd.conf decides the real listener — this is a hint, not discovery.",
+                      valueControl(streamUrlText));
+        }
+        if (!m_streamSettingsError.empty()) {
+          settingsCaption(cardBody, m_streamSettingsError.c_str());
+        }
         settingsRow(cardBody, "MPD version", "", valueControl(versionText));
       }
       {
@@ -5232,12 +5263,17 @@ namespace mpdplayer {
           settingsRow(cardBody, "Audio outputs", "No audio outputs reported by the server.", valueControl(""));
         } else {
           for (const auto& output : m_audioOutputs) {
-            settingsRow(cardBody, output.name.c_str(), output.plugin.c_str(),
+            const std::string caption = outputPluginCaption(output.plugin);
+            settingsRow(cardBody, output.name.c_str(), caption.c_str(),
                         toggleControl(output.enabled, [this, id = output.id](bool value) {
                           m_worker.setOutputEnabled(id, value);
                         }));
           }
         }
+        settingsRow(cardBody, "Play stream locally",
+                    "Play the server's HTTP stream (httpd output) on this machine via mpv",
+                    toggleControl(m_localStreamPlayback,
+                                  [this](bool value) { setLocalStreamPlaybackEnabled(value); }));
       }
 
       section("Keybindings", "keyboard");
@@ -5863,114 +5899,6 @@ namespace mpdplayer {
     }
   }
 
-  void Application::showVolumePopup() {
-    if (m_volumePopupVisible || m_volumeButton == nullptr || m_sceneRoot == nullptr || m_renderer == nullptr) {
-      return;
-    }
-    hideVolumePopup();
-
-    auto slider = ui::slider({
-        .out = &m_volumePopupSlider,
-        .minValue = 0.0,
-        .maxValue = 100.0,
-        .step = 1.0,
-        .value = m_playback.volume >= 0 ? static_cast<double>(m_playback.volume) : 50.0,
-        .trackHeight = 4.0F,
-        .thumbSize = 14.0F,
-        .controlHeight = 28.0F,
-        .width = 110.0F,
-        .tooltip = "Volume — drag to set the playback volume",
-        .onDragEnd = [this] {
-          if (m_volumePopupSlider != nullptr) {
-            m_worker.setVolume(static_cast<int>(std::lround(m_volumePopupSlider->value())));
-          }
-        },
-    });
-    auto row = ui::row({
-        .align = FlexAlign::Center,
-        .gap = 8.0F,
-        .paddingV = 8.0F,
-        .paddingH = 10.0F,
-        .fill = colorSpecFromRole(ColorRole::SurfaceContainerHigh),
-        .styleRadius = Style::radiusMd,
-        .border = colorSpecFromRole(ColorRole::OutlineVariant),
-    });
-    row->addChild(std::move(slider));
-    row->measure(*m_renderer, LayoutConstraints::unconstrained());
-    const float popupW = row->width();
-    const float popupH = row->height();
-
-    auto area = ui::inputArea({
-        .acceptedButtons = 0,
-        .hitShape = InputArea::HitShape::Rect,
-        .width = popupW,
-        .height = popupH,
-        .zIndex = 1000,
-        .participatesInLayout = false,
-        .onEnter = [this](const InputArea::PointerData&) { m_volumePopupHidePending = false; },
-        .onLeave = [this]() { scheduleVolumePopupHide(); },
-        .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
-    });
-    area->addChild(std::move(row));
-    m_volumePopupNode = static_cast<Node*>(m_sceneRoot->addChild(std::move(area)));
-    m_volumePopupNode->layout(*m_renderer);
-
-    float anchorX = 0.0F;
-    float anchorY = 0.0F;
-    Node::mapToScene(m_volumeButton, 0.0F, 0.0F, anchorX, anchorY);
-    const float sceneW = m_sceneRoot->width();
-    const float x = std::clamp(anchorX + m_volumeButton->width() * 0.5F - popupW * 0.5F, 4.0F,
-                               std::max(4.0F, sceneW - popupW - 4.0F));
-    float y = anchorY - popupH - 8.0F;
-    if (y < 4.0F) {
-      y = anchorY + m_volumeButton->height() + 8.0F;
-    }
-    m_volumePopupNode->setPosition(x, y);
-
-    m_volumePopupVisible = true;
-    requestLayout();
-  }
-
-  void Application::hideVolumePopup() {
-    m_volumePopupShowPending = false;
-    m_volumePopupHidePending = false;
-    m_volumePopupVisible = false;
-    if (m_volumePopupNode != nullptr && m_volumePopupNode->parent() != nullptr) {
-      m_volumePopupWidget = m_volumePopupNode->parent()->removeChild(m_volumePopupNode);
-    }
-    m_volumePopupWidget.reset();
-    m_volumePopupNode = nullptr;
-    m_volumePopupSlider = nullptr;
-  }
-
-  void Application::scheduleVolumePopupHide() {
-    if (m_volumePopupVisible && !m_volumePopupHidePending) {
-      m_volumePopupHidePending = true;
-      m_volumePopupHideDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-    }
-  }
-
-  void Application::refreshVolumePopup() {
-    if (!m_volumePopupVisible) {
-      return;
-    }
-    const bool dragging = m_volumePopupSlider != nullptr && m_volumePopupSlider->dragging();
-    InputArea* const hovered = m_inputDispatcher.hoveredArea();
-    const bool inside = dragging ||
-        (hovered != nullptr &&
-         ((m_volumeButton != nullptr && hovered == m_volumeButton->inputArea()) ||
-          hovered == static_cast<InputArea*>(m_volumePopupNode) ||
-          (m_volumePopupSlider != nullptr && hovered == m_volumePopupSlider->inputArea())));
-    if (inside) {
-      m_volumePopupHidePending = false;
-    } else {
-      scheduleVolumePopupHide();
-    }
-    if (m_volumePopupSlider != nullptr && !dragging && m_playback.volume >= 0) {
-      m_volumePopupSlider->setValue(static_cast<double>(m_playback.volume));
-    }
-  }
-
   void Application::toggleOutputsPopup() {
     if (m_outputsPopupVisible) {
       hideOutputsPopup();
@@ -5984,7 +5912,6 @@ namespace mpdplayer {
       return;
     }
     hideOutputsPopup();
-    hideVolumePopup();
 
     const float sceneW = m_sceneRoot->width();
     const float sceneH = m_sceneRoot->height();
@@ -6064,12 +5991,23 @@ namespace mpdplayer {
             .maxLines = 1,
         }));
         if (!output.plugin.empty()) {
+          const bool streamOutput = isStreamOutputPlugin(output.plugin);
           texts->addChild(ui::label({
-              .text = output.plugin,
+              .text = outputPluginCaption(output.plugin),
               .fontSize = Style::fontSizeCaption,
-              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              .color = colorSpecFromRole(streamOutput ? ColorRole::Primary : ColorRole::OnSurfaceVariant),
               .maxLines = 1,
           }));
+          if (streamOutput) {
+            if (const auto streamUrl = streamUrlHint(m_mpdEndpoint.endpoint, m_streamPort, m_streamPath)) {
+              texts->addChild(ui::label({
+                  .text = *streamUrl,
+                  .fontSize = Style::fontSizeCaption,
+                  .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                  .maxLines = 1,
+              }));
+            }
+          }
         }
         row->addChild(std::move(texts));
         Toggle* toggleRaw = nullptr;
@@ -6468,13 +6406,6 @@ namespace mpdplayer {
     }
     if (m_queueButton != nullptr) {
       m_queueButton->setSelected(m_page == Page::Queue);
-    }
-    if (m_volumeButton != nullptr) {
-      m_volumeButton->setEnabled(m_playback.volume >= 0);
-      m_volumeButton->setGlyph(m_playback.volume <= 0 ? "volume-off"
-                                  : m_playback.volume < 50 ? "volume"
-                                  : m_playback.volume < 100 ? "volume-2"
-                                                           : "volume-3");
     }
     if (m_outputsButton != nullptr) {
       m_outputsButton->setSelected(m_outputsPopupVisible);

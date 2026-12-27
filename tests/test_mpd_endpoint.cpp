@@ -145,6 +145,47 @@ namespace {
     CHECK(!isSocketFile("/definitely/not/a/socket"));
   }
 
+  void testStreamHelpers() {
+    CHECK(isStreamOutputPlugin("httpd"));
+    CHECK(isStreamOutputPlugin("shout"));
+    CHECK(isStreamOutputPlugin("HTTPD"));
+    CHECK(!isStreamOutputPlugin("pulse"));
+    CHECK(!isStreamOutputPlugin("alsa"));
+    CHECK(!isStreamOutputPlugin(""));
+
+    CHECK_EQ_STR(outputPluginCaption("httpd"), "HTTP stream · httpd");
+    CHECK_EQ_STR(outputPluginCaption("shout"), "HTTP stream · shout");
+    CHECK_EQ_STR(outputPluginCaption("pulse"), "pulse");
+
+    const MpdEndpoint host{.host = "nas.local", .port = 6600};
+    CHECK_EQ_STR(streamUrlHint(host, 8000, "mpd.flac").value_or(""), "http://nas.local:8000/mpd.flac");
+    CHECK_EQ_STR(streamUrlHint(host, 8000, "/mpd.flac").value_or(""), "http://nas.local:8000/mpd.flac");
+    CHECK_EQ_STR(streamUrlHint(host, 18000, "mpd.flac").value_or(""), "http://nas.local:18000/mpd.flac");
+    CHECK_EQ_STR(streamUrlHint(host, 8000, "").value_or(""), "http://nas.local:8000/");
+    CHECK(!streamUrlHint(host, 0, "mpd.flac").has_value());
+    CHECK(!streamUrlHint(host, 65536, "mpd.flac").has_value());
+    CHECK(!streamUrlHint(MpdEndpoint{.host = "/run/user/1000/mpd/socket", .port = 0}, 8000, "mpd.flac")
+               .has_value());
+    CHECK(!streamUrlHint(MpdEndpoint{.host = "@mpd-abstract", .port = 0}, 8000, "mpd.flac").has_value());
+    CHECK(!streamUrlHint(MpdEndpoint{.host = "", .port = 6600}, 8000, "mpd.flac").has_value());
+    CHECK_EQ_STR(streamUrlHint(MpdEndpoint{.host = "::1", .port = 6600}, 8000, "mpd.flac").value_or(""),
+                 "http://[::1]:8000/mpd.flac");
+
+    CHECK(isValidStreamUrl("http://radio.example/stream"));
+    CHECK(isValidStreamUrl("https://radio.example/stream.mp3?x=1"));
+    CHECK(isValidStreamUrl("http://127.0.0.1:18000/mpd.flac"));
+    CHECK(isValidStreamUrl("http://localhost:8000/"));
+    CHECK(!isValidStreamUrl(""));
+    CHECK(!isValidStreamUrl("http://"));
+    CHECK(!isValidStreamUrl("http:///path"));
+    CHECK(!isValidStreamUrl("https://"));
+    CHECK(!isValidStreamUrl("ftp://radio.example/stream"));
+    CHECK(!isValidStreamUrl("radio.example/stream"));
+    CHECK(!isValidStreamUrl("http://radio.example/my stream"));
+    CHECK(!isValidStreamUrl(" http://radio.example/stream"));
+    CHECK(!isValidStreamUrl("http://radio.example/stream "));
+  }
+
 } // namespace
 
 int main() {
@@ -155,5 +196,6 @@ int main() {
   testFindExecutable();
   testTcpProbe();
   testSocketCandidates();
+  testStreamHelpers();
   return testharness::report("mpd-endpoint");
 }

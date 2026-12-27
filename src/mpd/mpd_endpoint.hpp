@@ -41,6 +41,22 @@ namespace mpdplayer {
   [[nodiscard]] std::string displayMpdEndpoint(const std::string& host, unsigned port);
   [[nodiscard]] std::string displayMpdEndpoint(const MpdEndpoint& endpoint);
 
+  // HTTP streaming hints (Phase C): an `httpd`/`shout` output's real
+  // listener (port, mount) is server configuration in `mpd.conf` and
+  // cannot be read over the protocol, so the URL below is a hint built
+  // from the endpoint host plus the user-configured stream port/path
+  // (`mpd.streamPort` / `mpd.streamPath` settings) — never discovery.
+  [[nodiscard]] bool isStreamOutputPlugin(std::string_view plugin);
+  // "HTTP stream · httpd" for stream outputs, the bare plugin otherwise.
+  [[nodiscard]] std::string outputPluginCaption(std::string_view plugin);
+  // `http://<host>:<streamPort>/<streamPath>` for TCP endpoints;
+  // nullopt for socket endpoints, empty hosts, or an invalid port.
+  [[nodiscard]] std::optional<std::string> streamUrlHint(const MpdEndpoint& endpoint, unsigned streamPort,
+                                                          std::string_view streamPath);
+  // Inbound stream URLs (Queue → "Add stream URL…"): http(s) scheme, a
+  // non-empty host part, and no whitespace anywhere. Callers trim first.
+  [[nodiscard]] bool isValidStreamUrl(std::string_view url);
+
   // First executable named `mpd` on PATH (colon-separated), "" when absent.
   [[nodiscard]] std::string findMpdExecutable(const std::string& pathEnv);
   // Non-blocking TCP connect probe: true when something accepts a

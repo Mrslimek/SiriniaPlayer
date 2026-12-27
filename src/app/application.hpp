@@ -49,6 +49,10 @@ class Toggle;
 class ToplevelSurface;
 
 namespace mpdplayer {
+  class LocalStreamPlayer;
+} // namespace mpdplayer
+
+namespace mpdplayer {
 
   enum class Page : std::uint8_t {
     Albums,
@@ -121,6 +125,15 @@ namespace mpdplayer {
     [[nodiscard]] std::string artPathForArtist(const std::string& name);
     void requestArtistArtwork(const std::string& name);
     void setArtistImagesEnabled(bool enabled);
+    // Settings → MPD stream hint values (`mpd.streamPort` /
+    // `mpd.streamPath`): commit on Enter/focus-loss, revert on invalid.
+    void commitStreamPort(const std::string& text);
+    // Settings → Playback toggle for local HTTP-stream playback.
+    void setLocalStreamPlaybackEnabled(bool enabled);
+    // Start/stop the local mpv stream player to match
+    // (setting + connection + stream output enabled).
+    void updateLocalStreamPlayback();
+    void commitStreamPath(const std::string& text);
     void openAlbumAt(std::size_t visibleIndex);
     void playTrackInContext(const Track& track, int position);
     void playLibraryTrack(const Track& track);
@@ -315,10 +328,6 @@ namespace mpdplayer {
     void queueGlobalSearchApply();
     void syncNowPlaying();
     void syncSidebarHandle();
-    void showVolumePopup();
-    void hideVolumePopup();
-    void scheduleVolumePopupHide();
-    void refreshVolumePopup();
     // Audio-outputs popup (playback bar, click-toggle): independent
     // per-output switches, refreshed in place on OutputsUpdate.
     void showOutputsPopup(bool requestLoad = true);
@@ -351,6 +360,10 @@ namespace mpdplayer {
     AnimationManager m_animations;
     InputDispatcher m_inputDispatcher;
     MpdWorker m_worker;
+    // Local playback of the server's HTTP stream via mpv (started
+    // when a stream output is enabled and MPD is playing).
+    std::unique_ptr<LocalStreamPlayer> m_streamPlayer;
+    bool m_localStreamPlayback = true;
     NoctaliaPaletteWatcher m_paletteWatcher;
 
     std::unique_ptr<ToplevelSurface> m_surface;
@@ -583,6 +596,18 @@ namespace mpdplayer {
     // resolved at startup (env > saved > default) and updated when the
     // dialog saves a new one. Field texts mirror the dialog inputs.
     ResolvedMpdEndpoint m_mpdEndpoint;
+    // Outbound stream URL hint (Phase C): the httpd/shout listener is
+    // mpd.conf on the server; these settings only shape the hint shown
+    // in the devices popup / Settings → MPD. Loaded at startup from
+    // `mpd.streamPort` / `mpd.streamPath`; the *Text mirrors are the
+    // Settings input contents while editing.
+    unsigned m_streamPort = 8000;
+    std::string m_streamPath = "mpd.flac";
+    std::string m_streamPortText = "8000";
+    std::string m_streamPathText = "mpd.flac";
+    std::string m_streamSettingsError;
+    Input* m_streamPortInput = nullptr;
+    Input* m_streamPathInput = nullptr;
     MpdLocalProbe m_setupProbe;
     bool m_setupDialogOpen = false;
     bool m_setupDialogJustOpened = false;
@@ -617,12 +642,6 @@ namespace mpdplayer {
     Button* m_repeatButton = nullptr;
     Button* m_consumeButton = nullptr;
     Button* m_queueButton = nullptr;
-    Button* m_volumeButton = nullptr;
-    Slider* m_volumePopupSlider = nullptr;
-    std::unique_ptr<Node> m_volumePopupWidget;
-    Node* m_volumePopupNode = nullptr;
-    bool m_volumePopupVisible = false;
-    bool m_volumePopupShowPending = false;
     Button* m_outputsButton = nullptr;
     std::unique_ptr<Node> m_outputsPopupWidget;
     std::unique_ptr<Node> m_outputsPopupOverlayWidget;
@@ -636,8 +655,6 @@ namespace mpdplayer {
     Node* m_menuOverlayNode = nullptr;
     bool m_menuVisible = false;
     std::optional<Track> m_npOverrideTrack;
-    bool m_volumePopupHidePending = false;
-    std::chrono::steady_clock::time_point m_volumePopupHideDeadline{};
     Slider* m_progressBar = nullptr;
     Image* m_nowArtwork = nullptr;
     Glyph* m_nowArtworkPlaceholder = nullptr;

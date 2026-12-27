@@ -38,6 +38,13 @@ pattern: copy `lib/` verbatim and run `subdir('lib')`, see
 - If no MPD server answers, the app still launches with a built-in mock
   library and the sidebar shows "Disconnected — mock library". Every
   control works against the mock (same worker semantics).
+- Devices popup in the playback bar: toggle each MPD audio output
+  independently. `httpd`/`shout` outputs are labeled "HTTP stream"
+  with a stream-URL hint (see "Streaming with MPD" below).
+- Local stream playback: with a stream output enabled on the server,
+  Sirinia plays the server's HTTP stream on this machine via mpv
+  (Settings → Playback → "Play stream locally", default on) while
+  transport and queue stay on MPD.
 - Keyboard: `Space` play/pause, `N` next, `P` previous, `Ctrl+K` global
   search, `Esc` back/clear filter (bindings are configurable in
   Settings). The sidebar is an icon-only rail whose width (48–160px)
@@ -60,6 +67,59 @@ Debug aids: `MPDPLAYER_START_PAGE=Albums|Artists|Tracks|Playlists|Queue`,
 `MPDPLAYER_TEST_OPEN_ALBUM=<substring>`, `MPDPLAYER_TEST_ARTIST=<name>`,
 plus the library's own `MPDPLAYER_APP_ASSETS_DIR` /
 `MPDPLAYER_LIBRARY_ASSETS_DIR` asset overrides.
+
+## Streaming with MPD
+
+MPD can serve its own playback as an HTTP stream via its `httpd`
+output. Sirinia controls playback over the normal MPD connection
+(port 6600) and can also listen to that stream on this machine.
+
+### Server setup
+
+The output must be declared in the server's `mpd.conf` **on the MPD
+machine** — Sirinia cannot create it over the protocol, only toggle
+it. Add a block like this, then restart `mpd`:
+
+```text
+audio_output {
+    type            "httpd"
+    name            "HTTP stream"
+    encoder         "flac"
+    port            "8000"
+    bind_to_address "0.0.0.0"
+    format          "44100:16:2"
+    max_clients     "8"
+    tags            "yes"
+}
+```
+
+A fixed `format` is strongly recommended (a stream cannot switch
+format mid-song), and the `flac` encoder must exist in the server
+build. The port only opens when playback actually opens the output
+(lazy bind), so "no listener yet" before the first track plays is
+expected. The stream is a broadcast: every listener (this machine,
+a phone, mpv/VLC) hears the same stream while the output is enabled,
+and disabling it stops it for everyone.
+
+### Listening locally
+
+Enable the stream output in Sirinia's devices popup (or Settings →
+Playback) — it is labeled "HTTP stream" there. While it is enabled
+and MPD is connected, Sirinia plays the stream on this machine via
+mpv (Settings → Playback → "Play stream locally", on by default;
+requires `mpv` installed). Transport, queue and seek stay on MPD:
+track changes ride the continuous stream, pause yields silence, and
+local audio lags the server position by the encoder buffer.
+
+Other devices can listen at the same time by opening the stream URL
+themselves. The URL is built from the endpoint host plus Sirinia's
+stream settings (`mpd.streamPort`, default `8000`, and
+`mpd.streamPath`, default `mpd.flac` — editable in Settings → MPD or
+in `settings.txt`); it is configuration, not discovery, and socket
+endpoints show no URL. When the server reports no mixer volume
+(typical with only the stream output enabled, `volume: n/a`),
+Sirinia's volume control is disabled — adjust your system volume
+instead; the local player starts at full volume.
 
 ## Versioning
 
