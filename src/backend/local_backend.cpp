@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -1155,6 +1156,12 @@ namespace mpdplayer {
       return false;
     }
     if (pid == 0) {
+      // Die with the app no matter how it exits (clean, crash, SIGKILL):
+      // an orphaned mpv would keep playing invisibly.
+      ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+      if (::getppid() == 1) {
+        _exit(127);
+      }
       ::setsid();
       const int devnull = ::open("/dev/null", O_RDWR);
       if (devnull >= 0) {
