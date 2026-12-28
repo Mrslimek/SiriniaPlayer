@@ -2963,7 +2963,7 @@ namespace mpdplayer {
   }
 
   void Application::requestMillerListing(const std::string& path) {
-    if (m_folderCache.contains(path) || m_millerRequested.contains(path)) {
+    if (m_worker == nullptr || m_folderCache.contains(path) || m_millerRequested.contains(path)) {
       return;
     }
     m_millerRequested.insert(path);
@@ -3255,7 +3255,6 @@ namespace mpdplayer {
     }
     m_page = Page::Albums;
     m_pageBeforeOverlay = Page::Albums;
-    applySearchFilters();
 
     m_worker = makeBackendForKind(kind);
     m_backendCapabilities = m_worker->capabilities();
@@ -3277,6 +3276,9 @@ namespace mpdplayer {
     if (kind == BackendKind::Mpd) {
       m_worker->loadOutputs();
     }
+    // After the new backend is running: applySearchFilters can reach
+    // requestMillerListing (Miller view), which needs a live worker.
+    applySearchFilters();
     requestRebuild();
   }
 
