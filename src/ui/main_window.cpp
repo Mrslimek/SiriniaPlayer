@@ -5302,8 +5302,9 @@ namespace mpdplayer {
       };
 
       const MpdEndpoint& effectiveEndpoint = m_mpdEndpoint.endpoint;
-      const std::string shownServer =
-          serverText == "—" ? displayMpdEndpoint(effectiveEndpoint) : serverText;
+      const std::string shownServer = m_backendKind == BackendKind::Mpd && serverText != "—"
+          ? serverText
+          : displayMpdEndpoint(effectiveEndpoint);
       const char* endpointSource = m_mpdEndpoint.source == MpdEndpointSource::Environment
           ? "From MPD_HOST / MPD_PORT (environment overrides the saved value)."
           : m_mpdEndpoint.source == MpdEndpointSource::Gui

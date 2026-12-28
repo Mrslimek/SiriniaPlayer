@@ -125,6 +125,50 @@ namespace mpdplayer {
       return std::ranges::any_of(kExtensions, [&ext](const char* known) { return ext == known; });
     }
 
+    // Replace invalid UTF-8 sequences with U+FFFD. TagLib strings are
+    // converted with to8Bit(true) below, but filesystem bytes (title
+    // fallback from file names) can still be arbitrary encodings;
+    // Pango must never receive invalid UTF-8.
+    std::string sanitizeUtf8(const std::string& input) {
+      std::string out;
+      out.reserve(input.size());
+      std::size_t i = 0;
+      while (i < input.size()) {
+        const unsigned char lead = static_cast<unsigned char>(input[i]);
+        std::size_t length = 0;
+        if (lead < 0x80) {
+          out.push_back(input[i]);
+          ++i;
+          continue;
+        }
+        if ((lead & 0xE0) == 0xC0 && lead >= 0xC2) {
+          length = 2;
+        } else if ((lead & 0xF0) == 0xE0) {
+          length = 3;
+        } else if ((lead & 0xF8) == 0xF0 && lead <= 0xF4) {
+          length = 4;
+        }
+        bool valid = length > 0 && i + length <= input.size();
+        if (valid) {
+          for (std::size_t j = 1; j < length; ++j) {
+            const unsigned char cont = static_cast<unsigned char>(input[i + j]);
+            if ((cont & 0xC0) != 0x80) {
+              valid = false;
+              break;
+            }
+          }
+        }
+        if (valid) {
+          out.append(input, i, length);
+          i += length;
+        } else {
+          out.append("\uFFFD");
+          ++i;
+        }
+      }
+      return out;
+    }
+
     std::vector<std::filesystem::path> sidecarLrcCandidates(const std::filesystem::path& file) {
       std::filesystem::path stem = file;
       stem.replace_extension(".lrc");
@@ -170,7 +214,7 @@ namespace mpdplayer {
       if (auto* id3 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
         for (TagLib::ID3v2::Frame* frame : id3->frameList("USLT")) {
           if (auto* uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame*>(frame)) {
-            std::string text = uslt->text().to8Bit();
+            std::string text = uslt->text().to8Bit(true);
             if (!text.empty()) {
               return text;
             }
@@ -181,23 +225,23 @@ namespace mpdplayer {
         const auto& map = xiph->fieldListMap();
         for (auto it = map.begin(); it != map.end(); ++it) {
           if (it->first.upper() == TagLib::String("LYRICS") && !it->second.isEmpty()) {
-            return it->second.front().to8Bit();
+            return it->second.front().to8Bit(true);
           }
         }
       }
       if (auto* mp4 = dynamic_cast<TagLib::MP4::Tag*>(tag)) {
         for (const auto& [key, item] : mp4->itemMap()) {
-          if (key.to8Bit() == "\xC2\xA9lyr") {
+          if (key.to8Bit(true) == "\xC2\xA9lyr") {
             const TagLib::StringList list = item.toStringList();
             if (!list.isEmpty()) {
-              return list.front().to8Bit();
+              return list.front().to8Bit(true);
             }
           }
         }
       }
       const TagLib::PropertyMap props = tag->properties();
       const auto it = props.find("LYRICS");
-      return (it != props.end() && !it->second.isEmpty()) ? it->second.front().to8Bit() : std::string{};
+      return (it != props.end() && !it->second.isEmpty()) ? it->second.front().to8Bit(true) : std::string{};
     }
 
     std::vector<std::uint8_t> byteVectorToBytes(const TagLib::ByteVector& data) {
@@ -258,7 +302,7 @@ namespace mpdplayer {
       }
       if (auto* mp4 = dynamic_cast<TagLib::MP4::Tag*>(tag)) {
         for (const auto& [key, item] : mp4->itemMap()) {
-          if (key.to8Bit() == "covr") {
+          if (key.to8Bit(true) == "covr") {
             const TagLib::MP4::CoverArtList covers = item.toCoverArtList();
             if (!covers.isEmpty()) {
               return byteVectorToBytes(covers.front().data());
@@ -274,7 +318,8 @@ namespace mpdplayer {
     std::vector<LyricLine> parseLrc(const std::string& text) {
       std::vector<LyricLine> lines;
       double offsetSeconds = 0.0;
-      std::istringstream input(text);
+      const std::string clean = sanitizeUtf8(text);
+      std::istringstream input(clean);
       std::string line;
       while (std::getline(input, line)) {
         if (!line.empty() && line.back() == '\r') {
@@ -326,7 +371,8 @@ namespace mpdplayer {
 
     std::vector<LyricLine> splitPlainLines(const std::string& text) {
       std::vector<LyricLine> lines;
-      std::istringstream input(text);
+      const std::string clean = sanitizeUtf8(text);
+      std::istringstream input(clean);
       std::string line;
       while (std::getline(input, line)) {
         if (!line.empty() && line.back() == '\r') {
@@ -686,11 +732,11 @@ namespace mpdplayer {
       TagLib::AudioProperties* props = ref.file()->audioProperties();
       std::string artist;
       if (tag != nullptr) {
-        track.title = tag->title().to8Bit();
-        artist = tag->artist().to8Bit();
+        track.title = tag->title().to8Bit(true);
+        artist = tag->artist().to8Bit(true);
         track.artist = artist;
-        track.album = tag->album().to8Bit();
-        track.genre = tag->genre().to8Bit();
+        track.album = tag->album().to8Bit(true);
+        track.genre = tag->genre().to8Bit(true);
         // composer via PropertyMap below
         track.trackNumber = static_cast<int>(tag->track());
         if (tag->year() > 0) {
@@ -699,22 +745,22 @@ namespace mpdplayer {
         const TagLib::PropertyMap propMap = tag->properties();
         const auto albumArtistIt = propMap.find("ALBUMARTIST");
         if (albumArtistIt != propMap.end() && !albumArtistIt->second.isEmpty()) {
-          track.albumArtist = albumArtistIt->second.front().to8Bit();
+          track.albumArtist = albumArtistIt->second.front().to8Bit(true);
         }
         const auto composerIt = propMap.find("COMPOSER");
         if (composerIt != propMap.end() && !composerIt->second.isEmpty()) {
-          track.composer = composerIt->second.front().to8Bit();
+          track.composer = composerIt->second.front().to8Bit(true);
         }
         const auto discIt = propMap.find("DISCNUMBER");
         if (discIt != propMap.end() && !discIt->second.isEmpty()) {
-          track.discNumber = parseLeadingInt(discIt->second.front().to8Bit());
+          track.discNumber = parseLeadingInt(discIt->second.front().to8Bit(true));
         }
       }
       if (props != nullptr && props->lengthInMilliseconds() > 0) {
         track.durationSeconds = props->lengthInMilliseconds() / 1000.0;
       }
       if (track.title.empty()) {
-        track.title = file.stem().string();
+        track.title = sanitizeUtf8(file.stem().string());
       }
       track.hasLyrics = !embeddedLyricsText(ref).empty() || sidecarLrcExists(file);
       tracks.push_back(std::move(track));
