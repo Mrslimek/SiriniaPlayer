@@ -22,17 +22,17 @@ namespace mpdplayer {
   inline constexpr ListColumnDef kAlbumListColumns[] = {
       {"Album", 0.0F, false, "title"},
       {"Artist", 0.0F, false, "artist"},
-      {"Year", 64.0F, true, "year"},
-      {"Tracks", 80.0F, true, "tracks"},
+      {"Year", 64.0F, false, "year"},
+      {"Tracks", 80.0F, false, "tracks"},
   };
   inline constexpr ListColumnDef kArtistListColumns[] = {
       {"Artist", 0.0F, false, "name"},
-      {"Albums", 80.0F, true, "albums"},
-      {"Tracks", 80.0F, true, "tracks"},
+      {"Albums", 80.0F, false, "albums"},
+      {"Tracks", 80.0F, false, "tracks"},
   };
   inline constexpr ListColumnDef kPlaylistListColumns[] = {
       {"Playlist", 0.0F, false, "name"},
-      {"Tracks", 80.0F, true, "tracks"},
+      {"Tracks", 80.0F, false, "tracks"},
       {"Modified", 170.0F, false, "modified"},
   };
 

@@ -1394,7 +1394,7 @@ namespace mpdplayer {
           }
           texts.push_back(std::move(text));
           widths.push_back(def.width);
-          rightAlign.push_back(def.id == "duration");
+          rightAlign.push_back(false);
         }
         bindCells(texts, widths, rightAlign, titleIndex, highlightQuery);
       }
@@ -3609,7 +3609,7 @@ namespace mpdplayer {
       std::vector<ListColumnDef> cols;
       cols.reserve(m_trackColumns.size());
       for (const auto& def : m_trackColumns) {
-        cols.push_back({trackColumnTitle(def.id), def.width, def.id == "duration", def.id.c_str()});
+        cols.push_back({trackColumnTitle(def.id), def.width, false, def.id.c_str()});
       }
       return std::make_unique<ListHeader>(cols, 32.0F, w - m_sidebarWidth - 41.0F, activeSortFor(Page::Tracks),
                                           [this](const std::string& field) { toggleSortCycle(Page::Tracks, field); });
