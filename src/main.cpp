@@ -101,7 +101,13 @@ namespace {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  // --debug: isolated in-memory configuration (nothing persisted).
+  for (int i = 1; i < argc; ++i) {
+    if (std::string_view(argv[i]) == "--debug") {
+      mpdplayer::enableDebugMode();
+    }
+  }
   // The env prefix deliberately keeps its historical spelling so
   // existing MPDPLAYER_* overrides (assets dirs, start page) keep working.
   setApplicationIdentity({.name = "sirinia", .envPrefix = "MPDPLAYER"});

@@ -17,7 +17,7 @@
 // back through the queue) also runs.
 
 #include "core/deferred_call.h"
-#include "mpd/mpd_worker.hpp"
+#include "backend/mpd/mpd_worker.hpp"
 #include "test_harness.hpp"
 
 #include <arpa/inet.h>

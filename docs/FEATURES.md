@@ -23,6 +23,35 @@
 - View modes and grid zoom (`Ctrl+=`/`Ctrl+-`/`Ctrl+0`, Ctrl+scroll)
   persist per page; header sort menus persist per page.
 
+## Music sources
+
+Sirinia always has **one active browsing source** at a time; catalogs
+are never merged across sources. Switch with the glyph button at the
+top of the sidebar rail (horizontal glyph strip; names in tooltips).
+Configured sources:
+
+- **Local Library** — one configurable folder (default `~/Music`),
+  scanned recursively with TagLib (embedded/sidecar lyrics included).
+  Playback uses the optional `mpv` player; playlists are standard
+  Extended M3U8 files under `~/.local/share/sirinia/playlists/`.
+- **MPD server** — library, playlists, folders and audio outputs from
+  the server (see HTTP streaming below).
+- **Demo library** — built-in mock tracks, available only in
+  `--debug` mode.
+
+Browsing and playback sources are independent: switching the browsing
+source never interrupts playback (the bar keeps showing the playing
+source, with a tooltip naming it). Starting playback from the browsed
+source replaces the previous playback source — previous MPD playback
+is paused first, so the two never sound together. With one configured
+source the rail top shows its glyph as a passive indicator.
+
+First launch runs an onboarding wizard (Local folder and/or tested MPD
+connection, each skippable; re-openable from Settings → Source).
+`./build/sirinia --debug` starts with a fresh in-memory configuration
+(nothing is read from or written to the settings file) — handy for
+testing onboarding and source combinations.
+
 ## Activation model
 
 Single click selects; **double-click or Enter activates** — opens
@@ -63,7 +92,7 @@ and shows a stream-URL hint built from the endpoint host plus
 `mpd.streamPort`/`mpd.streamPath` (Settings → MPD; skipped for
 socket endpoints) — server configuration, not discovery.
 
-Local listening is opt-in (Settings → Playback → "Play stream
+Local listening is opt-in (Settings → Source → MPD → "Play stream
 locally", **off by default**): while a stream output is enabled on
 the server, Sirinia plays the stream on this machine via `mpv`
 while transport, queue and seek stay on MPD (track changes ride
@@ -95,7 +124,7 @@ Test probe and a separate Apply.
 - **MPRIS**: `org.mpris.MediaPlayer2.sirinia` — Play/Pause/Next/
   Previous/Seek/SetPosition, metadata with `file://` artwork, Loop/
   Shuffle/Volume/Position, Quit.
-- Settings is a modal dialog (MPD / Playback / Keybindings / Network /
+- Settings is a modal dialog (Source / Keybindings / Network /
   Sidebar / About) with search; sidebar tabs can be hidden, and the
   icon rail width is drag-resizable (48–160px, persisted).
 

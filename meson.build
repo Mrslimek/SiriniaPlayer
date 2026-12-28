@@ -1,5 +1,5 @@
 project('sirinia', ['c', 'cpp'],
-  version: '0.0.4',
+  version: '0.0.5',
   meson_version: '>=1.1',
   default_options: [
     'cpp_std=c++23',
@@ -24,19 +24,25 @@ libmpdclient_dep = dependency('libmpdclient', version: '>=2.23')
 threads_dep = dependency('threads')
 libcurl_dep = dependency('libcurl')
 nlohmann_json_dep = dependency('nlohmann_json')
+taglib_dep = dependency('taglib')
+gio_dep = dependency('gio-2.0')
 
 executable('sirinia',
   sources: files(
     'src/main.cpp',
     'src/app/application.cpp',
     'src/models/models.cpp',
-    'src/mpd/mpd_client.cpp',
-    'src/mpd/mpd_endpoint.cpp',
-    'src/mpd/mpd_worker.cpp',
+    'src/backend/mpd/mpd_backend.cpp',
+    'src/backend/mock_backend.cpp',
+    'src/backend/local_backend.cpp',
+    'src/backend/mpd/mpd_client.cpp',
+    'src/backend/mpd/mpd_endpoint.cpp',
+    'src/backend/mpd/mpd_worker.cpp',
     'src/ui/main_window.cpp',
     'src/system/icon_resolver.cpp',
     'src/system/wayland_clipboard.cpp',
     'src/system/local_stream_player.cpp',
+    'src/system/folder_chooser.cpp',
     'src/system/mpris_server.cpp',
     'src/theme/noctalia_palette.cpp',
     'src/metadata/artist_artwork.cpp',
@@ -48,6 +54,8 @@ executable('sirinia',
     threads_dep,
     libcurl_dep,
     nlohmann_json_dep,
+    taglib_dep,
+    gio_dep,
   ],
   include_directories: include_directories('src'),
   cpp_args: [
@@ -105,7 +113,7 @@ test('theme', test_theme)
 test_mpd_endpoint = executable('test_mpd_endpoint',
   sources: files(
     'tests/test_mpd_endpoint.cpp',
-    'src/mpd/mpd_endpoint.cpp',
+    'src/backend/mpd/mpd_endpoint.cpp',
   ),
   include_directories: include_directories('src'),
 )
@@ -117,9 +125,9 @@ test('mpd-endpoint', test_mpd_endpoint)
 test_mpd_playlists = executable('test_mpd_playlists',
   sources: files(
     'tests/test_mpd_playlists.cpp',
-    'src/mpd/mpd_client.cpp',
-    'src/mpd/mpd_endpoint.cpp',
-    'src/mpd/mpd_worker.cpp',
+    'src/backend/mpd/mpd_client.cpp',
+    'src/backend/mpd/mpd_endpoint.cpp',
+    'src/backend/mpd/mpd_worker.cpp',
     'src/models/models.cpp',
   ),
   dependencies: [

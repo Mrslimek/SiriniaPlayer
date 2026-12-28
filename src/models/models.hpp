@@ -28,6 +28,9 @@ namespace mpdplayer {
     // (file replaced/deleted since the playlist was made). Set by
     // markMissingPlaylistTracks; never set for stream URIs.
     bool missing = false;
+    // The backend knows lyrics for this track (embedded tag and/or
+    // sidecar .lrc). Set at scan/index time; text is fetched on demand.
+    bool hasLyrics = false;
 
     // Track-artist-preferred name for rows/columns/bar/MPRIS (bug #7):
     // the credited track artist when present, album artist only as
@@ -118,6 +121,12 @@ namespace mpdplayer {
     std::vector<Track> queue;
   };
 
+  // One lyrics line; timeSeconds < 0 means untimed (unsynced text).
+  struct LyricLine {
+    double timeSeconds = -1.0;
+    std::string text;
+  };
+
   // UI repeat mode derived from a server snapshot: 0 = off,
   // 1 = repeat queue, 2 = repeat current track, 3 = stop after the
   // current track. MPD combines the orthogonal `repeat` flag with the
@@ -148,6 +157,7 @@ namespace mpdplayer {
       OutputsUpdate,
       ConnectionResult,
       ConnectionProbeResult,
+      Lyrics,
     };
     Kind kind = Kind::Playback;
     LibrarySnapshot library;
@@ -170,6 +180,10 @@ namespace mpdplayer {
     std::string connectionHost;
     unsigned connectionPort = 0;
     std::string connectionVersion;
+    // Lyrics: outcome of a fetchLyrics request for lyricsUri.
+    std::string lyricsUri;
+    bool lyricsOk = false;
+    std::vector<LyricLine> lyricsLines;
     // PlaylistMetadata: targeted stored-playlist list (names,
     // Last-Modified, counts). playlistEvent is true when the update
     // was triggered by an MPD idle stored_playlist event (contents

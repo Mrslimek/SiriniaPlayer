@@ -28,6 +28,7 @@ pkgbase = sirinia-git
 	depends = libmpdclient>=2.23
 	depends = libwebp
 	depends = libxkbcommon
+	depends = taglib
 	depends = librsvg
 	depends = pango
 	depends = wayland

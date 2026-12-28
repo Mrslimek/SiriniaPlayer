@@ -25,7 +25,7 @@ Build dir and prefix are overridable: `make build BUILD_DIR=build-rel`,
 
 ## Versioning
 
-Three-part scheme `MAJOR.MINOR.PATCH` (current: **0.0.4**):
+Three-part scheme `MAJOR.MINOR.PATCH` (current: **0.0.5**):
 
 - `PATCH` increments after **every merge to master** — the version
   landing on master always bumps it by one (`0.0.1` → `0.0.2` → ...).

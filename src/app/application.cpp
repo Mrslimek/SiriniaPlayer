@@ -1,5 +1,8 @@
 #include "app/application.hpp"
 
+#include "backend/local_backend.hpp"
+#include "backend/mock_backend.hpp"
+#include "backend/mpd/mpd_backend.hpp"
 #include "system/local_stream_player.hpp"
 
 #include "core/deferred_call.h"
@@ -71,8 +74,16 @@ namespace mpdplayer {
 
     std::filesystem::path searchHistoryPath() { return uiSettingsPath().parent_path() / "search-history.txt"; }
 
+    // Debug mode (--debug): settings live only in this map; the real
+    // settings file is neither read nor written during the session.
+    bool g_debugMode = false;
+    std::unordered_map<std::string, std::string> g_debugSettings;
+
     std::vector<std::string> loadSearchHistoryFile() {
       std::vector<std::string> history;
+      if (g_debugMode) {
+        return history;
+      }
       std::ifstream in(searchHistoryPath());
       std::string line;
       while (history.size() < 8 && std::getline(in, line)) {
@@ -87,6 +98,9 @@ namespace mpdplayer {
     }
 
     void saveSearchHistoryFile(const std::vector<std::string>& history) {
+      if (g_debugMode) {
+        return;
+      }
       const auto path = searchHistoryPath();
       std::error_code ec;
       std::filesystem::create_directories(path.parent_path(), ec);
@@ -100,6 +114,10 @@ namespace mpdplayer {
     }
 
     std::optional<std::string> getSetting(const std::string& key) {
+      if (g_debugMode) {
+        const auto it = g_debugSettings.find(key);
+        return it == g_debugSettings.end() ? std::nullopt : std::optional<std::string>(it->second);
+      }
       std::ifstream in(uiSettingsPath());
       std::string line;
       const std::string prefix = key + "=";
@@ -115,6 +133,10 @@ namespace mpdplayer {
     }
 
     void setSetting(const std::string& key, const std::string& value) {
+      if (g_debugMode) {
+        g_debugSettings[key] = value;
+        return;
+      }
       const auto path = uiSettingsPath();
       const std::string prefix = key + "=";
       std::vector<std::string> lines;
@@ -172,6 +194,64 @@ namespace mpdplayer {
       // never starts sound on this machine uninvited.
       const auto value = getSetting("stream.localPlayback");
       return value.has_value() && *value != "0";
+    }
+
+    std::string envOrEmpty(const char* name); // defined below
+
+    BackendKind backendKindFromSetting() {
+      const auto value = getSetting("backend.kind");
+      if (value.has_value() && *value == "local") {
+        return BackendKind::Local;
+      }
+      if (value.has_value() && *value == "mock" && g_debugMode) {
+        // The demo library is a debug-mode source only; a persisted
+        // "mock" selection from older builds falls back to MPD.
+        return BackendKind::Mock;
+      }
+      return BackendKind::Mpd;
+    }
+
+    const char* backendKindName(BackendKind kind) {
+      switch (kind) {
+      case BackendKind::Local:
+        return "local";
+      case BackendKind::Mock:
+        return "mock";
+      case BackendKind::Mpd:
+        return "mpd";
+      }
+      return "mpd";
+    }
+
+    std::string expandHomePath(const std::string& raw) {
+      std::string path = trimField(raw);
+      if (path.empty()) {
+        const std::string home = envOrEmpty("HOME");
+        return home.empty() ? std::string("Music") : (std::filesystem::path(home) / "Music").string();
+      }
+      if (path == "~") {
+        return envOrEmpty("HOME");
+      }
+      if (path.starts_with("~/")) {
+        return envOrEmpty("HOME") + path.substr(1);
+      }
+      return path;
+    }
+
+    std::string loadLocalMusicDirSetting() {
+      return expandHomePath(getSetting("local.musicDir").value_or(""));
+    }
+
+    std::unique_ptr<IMusicBackend> makeBackendForKind(BackendKind kind) {
+      switch (kind) {
+      case BackendKind::Local:
+        return std::make_unique<LocalBackend>();
+      case BackendKind::Mock:
+        return std::make_unique<MockBackend>();
+      case BackendKind::Mpd:
+        return std::make_unique<MpdBackend>();
+      }
+      return std::make_unique<MpdBackend>();
     }
 
     // Stepped grid tile sizes (Luciole zoom ladder idea, adapted to
@@ -411,6 +491,12 @@ namespace mpdplayer {
       setSetting("mpd.setupDone", "1");
     }
 
+    // Generic backend configuration for the active MPD endpoint
+    // (single connection string; see BackendConfig).
+    BackendConfig backendConfigFor(const MpdEndpoint& endpoint) {
+      return BackendConfig{.endpoint = connectionStringForEndpoint(endpoint), .password = endpoint.password};
+    }
+
     std::string envOrEmpty(const char* name) {
       const char* value = std::getenv(name);
       return value != nullptr ? value : "";
@@ -527,7 +613,23 @@ namespace mpdplayer {
     }
   }
 
+  void enableDebugMode() {
+    g_debugMode = true;
+    g_debugSettings.clear();
+  }
+
+  bool debugModeEnabled() { return g_debugMode; }
+
   Application::Application() {
+    m_browseKind = backendKindFromSetting();
+    m_localMusicDir = loadLocalMusicDirSetting();
+    m_localDirText = m_localMusicDir;
+    m_browseOwned = makeBackendForKind(m_browseKind);
+    m_worker = m_browseOwned.get();
+    m_playbackWorker = m_worker;
+    m_playbackKind = m_browseKind;
+    m_backendCapabilities = m_worker->capabilities();
+    m_playbackCapabilities = m_backendCapabilities;
     m_streamPlayer = std::make_unique<LocalStreamPlayer>();
     m_albumAdapter = std::make_unique<AlbumGridAdapter>();
     m_albumAdapter->artPathFor = [this](const Album& album) { return artPathFor(album); };
@@ -536,10 +638,12 @@ namespace mpdplayer {
     m_albumAdapter->onPlayAlbum = [this](const std::vector<std::string>& uris, bool isCurrentAlbum, bool isPlaying) {
       if (isCurrentAlbum) {
         // Pause when playing, resume when paused (toggle semantics).
-        m_worker.togglePause();
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->togglePause();
+        }
       } else if (!uris.empty()) {
         clearQueueUndo();
-        m_worker.playContext(uris, 0);
+        playBrowseContext(uris, 0);
       }
     };
 
@@ -551,7 +655,7 @@ namespace mpdplayer {
     m_listAdapter->onMovePlaylistTrack = [this](int from, int to) { moveInPlaylist(m_selectedPlaylist, from, to); };
     m_listAdapter->onOpenArtist = [this](const std::string& name) { openArtist(name); };
     m_listAdapter->onPlayArtist = [this](const std::string& name) { playArtist(name); };
-    m_listAdapter->onPlayPlaylist = [this](const std::string& name) { clearQueueUndo(); m_worker.playPlaylist(name); };
+    m_listAdapter->onPlayPlaylist = [this](const std::string& name) { clearQueueUndo(); playBrowsePlaylist(name); };
     m_listAdapter->onShowTrackMenu = [this](const Track& track, int queuePos, Node* anchor, float offX, float offY) {
       showTrackMenu(anchor, offX, offY, track, queuePos);
     };
@@ -572,7 +676,7 @@ namespace mpdplayer {
     m_listAdapter->onPlayAlbumUris = [this](const std::vector<std::string>& uris) {
       if (!uris.empty()) {
         clearQueueUndo();
-        m_worker.playContext(uris, 0);
+        playBrowseContext(uris, 0);
       }
     };
     m_listAdapter->onToggleAlbum = [this](const std::string& albumKey) { toggleAlbumCollapsed(albumKey); };
@@ -585,7 +689,7 @@ namespace mpdplayer {
     };
     m_listAdapter->onOpenPlaylist = [this](const std::string& name) { openPlaylist(name); };
     m_listAdapter->onOpenFolder = [this](const std::string& path) { openFolder(path); };
-    m_listAdapter->onPlayFolder = [this](const std::string& path) { clearQueueUndo(); m_worker.playFolder(path); };
+    m_listAdapter->onPlayFolder = [this](const std::string& path) { clearQueueUndo(); playBrowseFolder(path); };
     m_listAdapter->artPathForTrack = [this](const Track& track) { return artPathForTrack(track); };
     m_listAdapter->onNeedsArtworkForTrack = [this](const Track& track) { requestArtworkForTrack(track); };
     m_listAdapter->artPathForArtist = [this](const std::string& name) { return artPathForArtist(name); };
@@ -595,10 +699,10 @@ namespace mpdplayer {
     m_entityGridAdapter->onOpenArtist = [this](const std::string& name) { openArtist(name); };
     m_entityGridAdapter->onPlayArtist = [this](const std::string& name) { playArtist(name); };
     m_entityGridAdapter->onOpenPlaylist = [this](const std::string& name) { openPlaylist(name); };
-    m_entityGridAdapter->onPlayPlaylist = [this](const std::string& name) { clearQueueUndo(); m_worker.playPlaylist(name); };
+    m_entityGridAdapter->onPlayPlaylist = [this](const std::string& name) { clearQueueUndo(); playBrowsePlaylist(name); };
     m_entityGridAdapter->onPlayTrack = [this](const Track& track, int position) { playTrackInContext(track, position); };
     m_entityGridAdapter->onOpenFolder = [this](const std::string& path) { openFolder(path); };
-    m_entityGridAdapter->onPlayFolder = [this](const std::string& path) { clearQueueUndo(); m_worker.playFolder(path); };
+    m_entityGridAdapter->onPlayFolder = [this](const std::string& path) { clearQueueUndo(); playBrowseFolder(path); };
     m_entityGridAdapter->artPathForTrack = [this](const Track& track) { return artPathForTrack(track); };
     m_entityGridAdapter->onNeedsArtworkForTrack = [this](const Track& track) { requestArtworkForTrack(track); };
     m_entityGridAdapter->artPathForArtist = [this](const std::string& name) { return artPathForArtist(name); };
@@ -697,6 +801,9 @@ namespace mpdplayer {
     }
     if (std::getenv("MPDPLAYER_TEST_OUTPUTS_POPUP") != nullptr) {
       m_testOutputsPopup = true;
+    }
+    if (std::getenv("MPDPLAYER_TEST_SOURCE_MENU") != nullptr) {
+      m_testSourceMenu = true;
     }
     if (const char* folder = std::getenv("MPDPLAYER_TEST_FOLDER"); folder != nullptr && folder[0] != '\0') {
       m_testFolder = folder;
@@ -812,15 +919,19 @@ namespace mpdplayer {
     }
     m_sceneRoot.reset();
     m_surface.reset();
-    m_worker.setUpdateCallback(nullptr);
-    m_worker.stop();
+    stopAllWorkers();
   }
 
   int Application::run() {
     initLogFile();
     initLogLevelFromEnvironment();
-    migrateLegacyStateDir();
+    if (!g_debugMode) {
+      migrateLegacyStateDir();
+    }
     kLog.info("sirinia {} starting", SIRINIA_VERSION);
+    if (g_debugMode) {
+      kLog.info("debug mode: fresh in-memory configuration, nothing is persisted");
+    }
 
     if (!m_wayland.connect()) {
       kLog.error("failed to connect to Wayland display");
@@ -845,25 +956,28 @@ namespace mpdplayer {
     // FollowsColorScheme icon themes before the first icon decodes.
     applyIconColorScheme();
 
-    std::weak_ptr<void> guard = m_aliveGuard;
-    m_worker.setUpdateCallback([this, guard](WorkerUpdate update) mutable {
-      if (guard.expired()) {
-        return;
-      }
-      applyWorkerUpdate(std::move(update));
-    });
+    attachWorkerCallback(m_worker);
     // Resolve the effective MPD endpoint (env > saved > default) and
     // hand it to the worker before it starts. On a first launch (no
-    // saved connection, no env configuration, setup not completed)
-    // probe this machine and open the setup dialog over the UI.
+    // completed onboarding and no legacy setup state) the onboarding
+    // wizard opens over the UI instead of the old MPD-only dialog.
     m_mpdEndpoint = resolveMpdEndpointFromSettings();
     m_streamPort = loadStreamPortSetting();
     m_streamPortText = std::to_string(m_streamPort);
     m_streamPath = loadStreamPathSetting();
     m_streamPathText = m_streamPath;
     m_localStreamPlayback = loadLocalStreamPlaybackSetting();
-    m_worker.configureEndpoint(m_mpdEndpoint.endpoint.host, m_mpdEndpoint.endpoint.port,
-                               m_mpdEndpoint.endpoint.password);
+    if (m_browseKind == BackendKind::Mpd) {
+      m_worker->configureBackend(backendConfigFor(m_mpdEndpoint.endpoint));
+    } else if (m_browseKind == BackendKind::Local) {
+      m_worker->configureBackend(BackendConfig{.endpoint = m_localMusicDir, .password = ""});
+    } else {
+      m_worker->configureBackend(BackendConfig{});
+    }
+    kLog.info("backend {} capabilities: playlists={} outputs={} folders={} rescan={} artwork={} lyrics={}",
+              backendKindName(m_browseKind), m_backendCapabilities.playlists, m_backendCapabilities.outputs,
+              m_backendCapabilities.folders, m_backendCapabilities.rescan, m_backendCapabilities.artwork,
+              m_backendCapabilities.lyrics);
     kLog.info("MPD endpoint {} ({})", displayMpdEndpoint(m_mpdEndpoint.endpoint),
               m_mpdEndpoint.source == MpdEndpointSource::Environment    ? "environment"
               : m_mpdEndpoint.source == MpdEndpointSource::Gui          ? "saved settings"
@@ -871,28 +985,38 @@ namespace mpdplayer {
     {
       const bool suppressed = std::getenv("MPDPLAYER_NO_SETUP_DIALOG") != nullptr ||
           std::getenv("MPDPLAYER_START_PAGE") != nullptr;
-      const bool forced = std::getenv("MPDPLAYER_FORCE_MPD_SETUP") != nullptr;
-      const bool setupDone = getSetting("mpd.setupDone").value_or("") == "1";
-      const bool firstLaunch = !setupDone && !savedMpdEndpoint().has_value() && !envMpdEndpoint().has_value();
-      if (forced || (!suppressed && firstLaunch)) {
+      const bool forcedMpdSetup = std::getenv("MPDPLAYER_FORCE_MPD_SETUP") != nullptr;
+      // Onboarding is done once the wizard finished, or implicitly for
+      // installs predating it (any legacy setup/connection record).
+      // In --debug the in-memory settings are empty by definition, so
+      // the wizard shows (env endpoints only prefill it).
+      const bool onboardingDone = getSetting("onboarding.done").value_or("") == "1" ||
+          getSetting("mpd.setupDone").value_or("") == "1" || savedMpdEndpoint().has_value() ||
+          getSetting("backend.kind").has_value() || getSetting("local.musicDir").has_value() ||
+          (!g_debugMode && envMpdEndpoint().has_value());
+      if (!suppressed && forcedMpdSetup) {
         m_setupProbe = probeLocalMpd(envOrEmpty("PATH"), envOrEmpty("XDG_RUNTIME_DIR"), envOrEmpty("HOME"));
-        kLog.info("first-launch MPD probe: installed={} tcp6600={} socket={}", m_setupProbe.installed,
+        kLog.info("forced setup MPD probe: installed={} tcp6600={} socket={}", m_setupProbe.installed,
                   m_setupProbe.tcpResponds, m_setupProbe.socketExists ? m_setupProbe.socketPath : "-");
-        openSetupDialog(firstLaunch);
+        openSetupDialog(true);
+      } else if (!suppressed && !onboardingDone) {
+        openOnboarding();
       }
     }
     if (std::getenv("MPDPLAYER_TEST_PROMPT") != nullptr) {
       promptNewPlaylist();
     }
-    m_worker.start();
-    m_worker.requestLoad();
+    m_worker->start();
+    m_worker->requestLoad();
     // Sync audio outputs at startup so stream-output state (and
     // local stream playback) is correct without opening Settings.
-    m_worker.loadOutputs();
+    if (m_playbackKind == BackendKind::Mpd && m_playbackWorker != nullptr) {
+      m_playbackWorker->loadOutputs();
+    }
     m_nextPlaylistSync = std::chrono::steady_clock::now() + kPlaylistSyncInterval;
     initMpris();
-    if (m_settingsDialogOpen) {
-      m_worker.loadOutputs();
+    if (m_settingsDialogOpen && m_playbackWorker != nullptr) {
+      m_playbackWorker->loadOutputs();
     }
 
     m_wayland.setPointerEventCallback([this](const PointerEvent& event) { onPointerEvent(event); });
@@ -931,7 +1055,7 @@ namespace mpdplayer {
     };
     if (!m_surface->initialize(output, config)) {
       kLog.error("failed to create toplevel window");
-      m_worker.stop();
+      stopAllWorkers();
       return 1;
     }
     m_surface->setOpaque(true);
@@ -954,7 +1078,12 @@ namespace mpdplayer {
 
       const auto now = std::chrono::steady_clock::now();
       if (now >= m_nextRefresh) {
-        m_worker.requestRefresh();
+        if (m_worker != nullptr) {
+          m_worker->requestRefresh();
+        }
+        if (m_playbackWorker != nullptr && m_playbackWorker != m_worker) {
+          m_playbackWorker->requestRefresh();
+        }
         if (m_paletteWatcher.poll()) {
           applyIconColorScheme();
           m_rebuildRequested = true;
@@ -974,7 +1103,9 @@ namespace mpdplayer {
         }
       }
       if (now >= m_nextPlaylistSync) {
-        m_worker.requestPlaylistSync();
+        if (m_worker != nullptr) {
+          m_worker->requestPlaylistSync();
+        }
         m_nextPlaylistSync = now + kPlaylistSyncInterval;
       }
       if (!m_playlistError.empty() && now >= m_playlistErrorDeadline) {
@@ -1120,12 +1251,13 @@ namespace mpdplayer {
       if (m_streamPlayer != nullptr) {
         m_streamPlayer->tick();
       }
+      m_folderChooser.pump();
 
       Surface::drainPendingFrameWork();
       Surface::drainPendingRenders();
     }
 
-    m_worker.stop();
+    stopAllWorkers();
     if (m_surface != nullptr) {
       m_inputDispatcher.pointerLeave();
       m_inputDispatcher.setSceneRoot(nullptr);
@@ -1182,9 +1314,23 @@ namespace mpdplayer {
     m_lastHeight = height;
   }
 
-  void Application::applyWorkerUpdate(WorkerUpdate update) {
+  void Application::applyWorkerUpdate(WorkerUpdate update, IMusicBackend* sender) {
+    const bool isBrowse = sender != nullptr && sender == m_worker;
+    const bool isPlayback = sender != nullptr && sender == m_playbackWorker;
+    // Browsing and playback may come from different backends (the
+    // playback bar keeps showing the playback source while the user
+    // browses another). Library-shaped updates follow the browsing
+    // sender, Playback/Outputs the playback sender; while aliased
+    // both are true and behavior is unchanged. Updates from neither
+    // (throwaway endpoint prober) may only carry probe results.
+    if (!isBrowse && !isPlayback && update.kind != WorkerUpdate::Kind::ConnectionProbeResult) {
+      return;
+    }
     switch (update.kind) {
     case WorkerUpdate::Kind::Library: {
+      if (!isBrowse) {
+        break;
+      }
       m_library = std::move(update.library);
       m_artists = summarizeArtists(m_library.albums);
       if (!m_testAlbumApplied && !m_testOpenAlbum.empty()) {
@@ -1243,7 +1389,7 @@ namespace mpdplayer {
       if (m_page == Page::PlaylistDetail && !m_selectedPlaylist.empty() && m_playlistTracksLoaded) {
         markMissingPlaylistTracks(m_playlistTracks, m_library.allTracks);
         rebuildVisiblePlaylistTracks();
-        m_worker.loadPlaylistTracks(m_selectedPlaylist);
+        sender->loadPlaylistTracks(m_selectedPlaylist);
       }
       // Missing artwork gets one retry per library load (e.g. after
       // reconnecting once cover files were added); hits stay cached.
@@ -1270,6 +1416,9 @@ namespace mpdplayer {
       break;
     }
     case WorkerUpdate::Kind::PlaylistMetadata: {
+      if (!isBrowse) {
+        break;
+      }
       // Cross-client stored-playlist sync: replace the playlist
       // list from the targeted metadata fetch. The open detail is
       // reloaded when its playlist changed (or on idle events, which
@@ -1323,11 +1472,14 @@ namespace mpdplayer {
         }
       }
       if (m_page == Page::PlaylistDetail && !selected.empty() && (update.playlistEvent || selectedChanged)) {
-        m_worker.loadPlaylistTracks(selected);
+        sender->loadPlaylistTracks(selected);
       }
       break;
     }
     case WorkerUpdate::Kind::PlaylistOperation: {
+      if (!isBrowse) {
+        break;
+      }
       if (update.operationOk) {
         m_playlistError.clear();
       } else {
@@ -1351,7 +1503,9 @@ namespace mpdplayer {
           // (new server may expose different stream outputs).
           m_setupDialogOpen = false;
           m_setupError.clear();
-          m_worker.loadOutputs();
+          if (sender != nullptr) {
+            sender->loadOutputs();
+          }
         } else {
           m_setupError = std::format("Could not connect to {} — {}. Check the address (and the password) and that "
                                      "MPD is running there, then try again.",
@@ -1372,7 +1526,9 @@ namespace mpdplayer {
           m_connMessage = std::format("Connected to {}.",
                                       displayMpdEndpoint(update.connectionHost, update.connectionPort));
           m_connMessageIsError = false;
-          m_worker.loadOutputs();
+          if (sender != nullptr) {
+            sender->loadOutputs();
+          }
         } else {
           m_connTestedValid = false;
           m_connMessage =
@@ -1391,8 +1547,40 @@ namespace mpdplayer {
       break;
     }
     case WorkerUpdate::Kind::ConnectionProbeResult: {
+      if (m_obProbeAwaiting) {
+        m_obProbeAwaiting = false;
+        if (m_mpdProber != nullptr && sender == m_mpdProber.get()) {
+          m_mpdProber->setUpdateCallback(nullptr);
+          m_mpdProber.reset();
+        }
+        if (update.connectionOk) {
+          m_obMpdTestedValid = true;
+          m_obTestedEndpoint = m_obPendingEndpoint;
+          m_obMpdMessage = update.connectionVersion.empty()
+              ? std::format("OK — MPD answering at {}.", displayMpdEndpoint(update.connectionHost, update.connectionPort))
+              : std::format("OK — MPD {} answering at {}.", update.connectionVersion,
+                            displayMpdEndpoint(update.connectionHost, update.connectionPort));
+          m_obMpdMessageIsError = false;
+        } else {
+          m_obMpdTestedValid = false;
+          m_obMpdMessage = std::format(
+              "No answer from {} — {}. Check the address (and the password) and that MPD is running there.",
+              displayMpdEndpoint(update.connectionHost, update.connectionPort),
+              update.connectionError.empty() ? std::string("connection failed") : update.connectionError);
+          m_obMpdMessageIsError = true;
+        }
+        m_rebuildRequested = true;
+        if (m_surface != nullptr) {
+          m_surface->requestLayout();
+        }
+        break;
+      }
       if (!m_connProbeAwaiting) {
         break;
+      }
+      if (m_mpdProber != nullptr && sender == m_mpdProber.get()) {
+        m_mpdProber->setUpdateCallback(nullptr);
+        m_mpdProber.reset();
       }
       m_connProbeAwaiting = false;
       const std::string shown =
@@ -1419,7 +1607,24 @@ namespace mpdplayer {
       }
       break;
     }
+    case WorkerUpdate::Kind::Lyrics: {
+      if (!isPlayback) {
+        break;
+      }
+      if (update.lyricsUri == m_lyricsUri) {
+        m_lyricsLines = std::move(update.lyricsLines);
+        m_lyricsLoaded = true;
+      }
+      m_rebuildRequested = true;
+      if (m_surface != nullptr) {
+        m_surface->requestLayout();
+      }
+      break;
+    }
     case WorkerUpdate::Kind::Playback: {
+      if (!isPlayback) {
+        break;
+      }
       bool queueChanged = update.playback.queueVersion != m_playback.queueVersion ||
           update.playback.queue.size() != m_playback.queue.size();
       if (!queueChanged && update.playback.queue.size() == m_playback.queue.size()) {
@@ -1436,6 +1641,7 @@ namespace mpdplayer {
       const bool songChanged = update.playback.songId != m_playback.songId ||
           update.playback.songPos != m_playback.songPos || update.playback.state != m_playback.state;
       m_playback = std::move(update.playback);
+      m_playbackUpdatedAt = std::chrono::steady_clock::now();
       updateLocalStreamPlayback();
       syncPlaybackBar();
       refreshStatusLabels();
@@ -1443,7 +1649,9 @@ namespace mpdplayer {
         m_databaseUpdateState = DatabaseUpdateState::Running;
       } else if (wasUpdating) {
         m_databaseUpdateState = DatabaseUpdateState::Done;
-        m_worker.requestLoad();
+        if (isBrowse && m_worker != nullptr) {
+          m_worker->requestLoad();
+        }
       }
       if (wasUpdating != nowUpdating && m_settingsDialogOpen) {
         m_rebuildRequested = true;
@@ -1536,6 +1744,9 @@ namespace mpdplayer {
       break;
     }
     case WorkerUpdate::Kind::OutputsUpdate: {
+      if (!isPlayback) {
+        break;
+      }
       if (update.outputsOk) {
         m_audioOutputs = std::move(update.outputs);
         m_audioOutputsLoaded = true;
@@ -1555,7 +1766,7 @@ namespace mpdplayer {
       break;
     }
     case WorkerUpdate::Kind::PlaylistTracks:
-      if (update.playlistName == m_selectedPlaylist) {
+      if (isBrowse && update.playlistName == m_selectedPlaylist) {
         m_playlistTracks = std::move(update.playlistTracks);
         // Dead entries (files replaced since the playlist was made)
         // stay in the .m3u forever — flag them against the library.
@@ -1587,8 +1798,10 @@ namespace mpdplayer {
     m_queueQuery.clear();
     m_searchExpanded = false;
     m_clearArmed = false;
-    if (m_page != Page::Queue) {
+    if (m_page != Page::Queue && m_page != Page::Lyrics) {
       m_pageBeforeOverlay = m_page;
+    }
+    if (m_page != Page::Queue) {
       m_page = Page::Queue;
     }
     requestRebuild();
@@ -1838,8 +2051,10 @@ namespace mpdplayer {
   }
 
   void Application::openNowPlayingView() {
-    if (m_page != Page::NowPlaying) {
+    if (m_page != Page::NowPlaying && m_page != Page::Lyrics) {
       m_pageBeforeOverlay = m_page;
+    }
+    if (m_page != Page::NowPlaying) {
       m_page = Page::NowPlaying;
     }
     requestRebuild();
@@ -1862,6 +2077,35 @@ namespace mpdplayer {
     }
   }
 
+  void Application::closeLyricsView() {
+    if (m_page == Page::Lyrics) {
+      m_page = m_pageBeforeOverlay;
+    }
+    requestRebuild();
+  }
+
+  void Application::toggleLyricsView() {
+    if (m_page == Page::Lyrics) {
+      closeLyricsView();
+      return;
+    }
+    if (m_page != Page::Queue && m_page != Page::NowPlaying) {
+      m_pageBeforeOverlay = m_page;
+    }
+    m_page = Page::Lyrics;
+    if (m_playback.current.has_value() && m_lyricsUri != m_playback.current->uri) {
+      m_lyricsUri = m_playback.current->uri;
+      m_lyricsLoaded = false;
+      m_lyricsLines.clear();
+      m_lyricsScrollState = ScrollViewState{};
+      m_lyricHighlighted = -2;
+      if (m_playbackWorker != nullptr) {
+        m_playbackWorker->fetchLyrics(*m_playback.current);
+      }
+    }
+    requestRebuild();
+  }
+
   void Application::goToPage(Page page) {
     if (page == Page::Settings) {
       openSettingsDialog();
@@ -1870,7 +2114,7 @@ namespace mpdplayer {
     // Switching sidebar tabs clears contextual searches so a stale
     // filter doesn't resurrect on return. Coming from the Queue /
     // track-details overlays preserves the underlying section's state.
-    const bool fromOverlay = m_page == Page::Queue || m_page == Page::NowPlaying;
+    const bool fromOverlay = m_page == Page::Queue || m_page == Page::NowPlaying || m_page == Page::Lyrics;
     if (!fromOverlay && page != m_page) {
       m_albumsQuery.clear();
       m_artistsQuery.clear();
@@ -1895,10 +2139,14 @@ namespace mpdplayer {
     }
     if (page == Page::Playlists) {
       // Fresh names/counts on entry; idle/polling keeps them current.
-      m_worker.requestPlaylistSync();
+      if (m_worker != nullptr) {
+        m_worker->requestPlaylistSync();
+      }
     }
     if (page == Page::Settings) {
-      m_worker.loadOutputs();
+      if (m_playbackWorker != nullptr) {
+        m_playbackWorker->loadOutputs();
+      }
     }
     m_rebuildRequested = true;
     requestLayout();
@@ -1962,7 +2210,7 @@ namespace mpdplayer {
         }
       }
       clearQueueUndo();
-      m_worker.playContext(std::move(uris), start);
+      playBrowseContext(std::move(uris), start);
     };
     switch (m_page) {
     case Page::AlbumDetail:
@@ -1979,7 +2227,7 @@ namespace mpdplayer {
     case Page::Folders:
       // Parent folder context is resolved recursively by the worker.
       clearQueueUndo();
-      m_worker.playFolder(m_folderPath, track.uri);
+      playBrowseFolder(m_folderPath, track.uri);
       return;
     case Page::Tracks:
       // Displayed (filtered/sorted) library order is the context.
@@ -2005,13 +2253,16 @@ namespace mpdplayer {
     std::vector<std::string> uris = artistCollectionUris(name);
     if (!uris.empty()) {
       clearQueueUndo();
-      m_worker.playContext(std::move(uris), 0);
+      playBrowseContext(std::move(uris), 0);
     }
   }
 
   void Application::addTrackToQueue(const Track& track) {
     if (!track.uri.empty()) {
-      m_worker.addToQueue({track.uri});
+      ensurePlaybackFollowsBrowse();
+      if (m_playbackWorker != nullptr) {
+        m_playbackWorker->addToQueue({track.uri});
+      }
     }
   }
 
@@ -2022,22 +2273,38 @@ namespace mpdplayer {
       uris.push_back(track.uri);
     }
     if (!uris.empty()) {
-      m_worker.addToQueue(std::move(uris));
+      ensurePlaybackFollowsBrowse();
+      if (m_playbackWorker != nullptr) {
+        m_playbackWorker->addToQueue(std::move(uris));
+      }
     }
   }
 
   void Application::addArtistToQueue(const std::string& name) {
     std::vector<std::string> uris = artistCollectionUris(name);
     if (!uris.empty()) {
-      m_worker.addToQueue(std::move(uris));
+      ensurePlaybackFollowsBrowse();
+      if (m_playbackWorker != nullptr) {
+        m_playbackWorker->addToQueue(std::move(uris));
+      }
     }
   }
 
-  void Application::addPlaylistToQueue(const std::string& name) { m_worker.addPlaylistToQueue(name); }
+  void Application::addPlaylistToQueue(const std::string& name) {
+    ensurePlaybackFollowsBrowse();
+    if (m_playbackWorker != nullptr) {
+      m_playbackWorker->addPlaylistToQueue(name);
+    }
+  }
 
-  void Application::addFolderToQueue(const std::string& path) { m_worker.addFolderToQueue(path); }
+  void Application::addFolderToQueue(const std::string& path) {
+    ensurePlaybackFollowsBrowse();
+    if (m_playbackWorker != nullptr) {
+      m_playbackWorker->addFolderToQueue(path);
+    }
+  }
 
-  void Application::createPlaylist(const std::string& name) { m_worker.createPlaylist(name); }
+  void Application::createPlaylist(const std::string& name) { m_worker->createPlaylist(name); }
 
   void Application::deletePlaylist(const std::string& name) {
     if (m_selectedPlaylist == name) {
@@ -2046,41 +2313,46 @@ namespace mpdplayer {
       m_playlistTracksLoaded = false;
       m_page = Page::Playlists;
     }
-    m_worker.deletePlaylist(name);
+    m_worker->deletePlaylist(name);
   }
 
   void Application::renamePlaylist(const std::string& from, const std::string& to) {
     if (m_selectedPlaylist == from) {
       m_selectedPlaylist = to;
     }
-    m_worker.renamePlaylist(from, to);
+    m_worker->renamePlaylist(from, to);
   }
 
   void Application::addTracksToPlaylist(const std::string& name, const std::vector<std::string>& uris) {
     if (!uris.empty()) {
-      m_worker.addTracksToPlaylist(name, uris);
+      m_worker->addTracksToPlaylist(name, uris);
     }
   }
 
   void Application::addFolderToPlaylist(const std::string& name, const std::string& path) {
-    m_worker.addFolderToPlaylist(name, path);
+    m_worker->addFolderToPlaylist(name, path);
   }
 
-  void Application::clearPlaylist(const std::string& name) { m_worker.clearPlaylist(name); }
+  void Application::clearPlaylist(const std::string& name) { m_worker->clearPlaylist(name); }
 
   void Application::removeFromPlaylist(const std::string& name, int position) {
     if (position >= 0) {
-      m_worker.removePlaylistTracks(name, {position});
+      m_worker->removePlaylistTracks(name, {position});
     }
   }
 
   void Application::moveInPlaylist(const std::string& name, int from, int to) {
     if (from >= 0 && to >= 0 && from != to) {
-      m_worker.movePlaylistTrack(name, from, to);
+      m_worker->movePlaylistTrack(name, from, to);
     }
   }
 
-  void Application::saveQueueAsPlaylist(const std::string& name, int mode) { m_worker.saveQueueAsPlaylist(name, mode); }
+  void Application::saveQueueAsPlaylist(const std::string& name, int mode) {
+    ensurePlaybackFollowsBrowse();
+    if (m_playbackWorker != nullptr) {
+      m_playbackWorker->saveQueueAsPlaylist(name, mode);
+    }
+  }
 
   void Application::openPrompt(PromptPurpose purpose, std::string title, std::string caption, std::string initial,
                                std::string confirmLabel, bool confirmMode, std::string playlistName,
@@ -2287,12 +2559,14 @@ namespace mpdplayer {
       uris = {track.uri};
     }
     clearQueueUndo();
-    m_worker.playContext(std::move(uris), start);
+    playBrowseContext(std::move(uris), start);
   }
 
   void Application::playQueuePosition(int pos) {
     if (pos >= 0) {
-      m_worker.playQueuePos(pos);
+      if (m_playbackWorker != nullptr) {
+        m_playbackWorker->playQueuePos(pos);
+      }
     }
   }
 
@@ -2306,7 +2580,9 @@ namespace mpdplayer {
     action.pos = pos;
     action.uri = m_playback.queue[static_cast<std::size_t>(pos)].uri;
     recordQueueAction(action);
-    m_worker.deleteQueuePos(pos);
+    if (m_playbackWorker != nullptr) {
+      m_playbackWorker->deleteQueuePos(pos);
+    }
   }
 
   void Application::moveQueuePosition(int from, int to) {
@@ -2317,7 +2593,9 @@ namespace mpdplayer {
       action.from = from;
       action.to = to;
       recordQueueAction(action);
-      m_worker.moveQueuePos(from, to);
+      if (m_playbackWorker != nullptr) {
+        m_playbackWorker->moveQueuePos(from, to);
+      }
     }
   }
 
@@ -2332,7 +2610,9 @@ namespace mpdplayer {
       action.uris.push_back(track.uri);
     }
     recordQueueAction(action);
-    m_worker.clearQueue();
+    if (m_playbackWorker != nullptr) {
+      m_playbackWorker->clearQueue();
+    }
   }
 
   void Application::recordQueueAction(QueueUndoAction action) {
@@ -2356,24 +2636,32 @@ namespace mpdplayer {
       const int from = inverse ? action.to : action.from;
       const int to = inverse ? action.from : action.to;
       if (from >= 0 && from < length && to >= 0 && to < length) {
-        m_worker.moveQueuePos(from, to);
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->moveQueuePos(from, to);
+        }
       }
       break;
     }
     case QueueUndoAction::Kind::Delete:
       if (inverse) {
         if (!action.uri.empty()) {
-          m_worker.insertQueueAt(std::clamp(action.pos, 0, length), {action.uri});
+          if (m_playbackWorker != nullptr) {
+            m_playbackWorker->insertQueueAt(std::clamp(action.pos, 0, length), {action.uri});
+          }
         }
       } else if (action.pos >= 0 && action.pos < length) {
-        m_worker.deleteQueuePos(action.pos);
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->deleteQueuePos(action.pos);
+        }
       }
       break;
     case QueueUndoAction::Kind::Clear:
       if (inverse) {
-        m_worker.replaceQueueNoPlay(action.uris);
-      } else {
-        m_worker.clearQueue();
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->replaceQueueNoPlay(action.uris);
+        }
+      } else if (m_playbackWorker != nullptr) {
+        m_playbackWorker->clearQueue();
       }
       break;
     }
@@ -2796,7 +3084,7 @@ namespace mpdplayer {
     }
     m_folderRequestedFor = path;
     m_folderError.clear();
-    m_worker.loadFolder(path);
+    m_worker->loadFolder(path);
   }
 
   void Application::adoptFolderListing(const FolderListing& listing) {
@@ -2876,11 +3164,11 @@ namespace mpdplayer {
   }
 
   void Application::requestMillerListing(const std::string& path) {
-    if (m_folderCache.contains(path) || m_millerRequested.contains(path)) {
+    if (m_worker == nullptr || m_folderCache.contains(path) || m_millerRequested.contains(path)) {
       return;
     }
     m_millerRequested.insert(path);
-    m_worker.loadFolder(path);
+    m_worker->loadFolder(path);
   }
 
   void Application::openMillerFolder(int column, const std::string& path) {
@@ -2920,7 +3208,7 @@ namespace mpdplayer {
     m_playlistQuery.clear();
     m_visiblePlaylistTracks.clear();
     m_page = Page::PlaylistDetail;
-    m_worker.loadPlaylistTracks(name);
+    m_worker->loadPlaylistTracks(name);
     requestRebuild();
   }
 
@@ -2971,10 +3259,10 @@ namespace mpdplayer {
   }
 
   void Application::requestArtworkFor(const Album& album) {
-    if (m_playback.mock || m_library.mock) {
+    if (m_library.mock) {
       return;
     }
-    if (!m_library.connected && !m_playback.connected) {
+    if (!m_library.connected) {
       return;
     }
     const std::string key = artKeyForAlbum(album);
@@ -2986,16 +3274,18 @@ namespace mpdplayer {
     }
     m_artRequested.insert(key);
     const std::string realUri = album.tracks.empty() ? std::string{} : album.tracks.front().realUri;
-    m_worker.fetchArtwork(key, album.firstUri, realUri, artCachePathFor(album));
+    if (m_worker != nullptr) {
+      m_worker->fetchArtwork(key, album.firstUri, realUri, artCachePathFor(album));
+    }
   }
 
   std::string Application::artPathForTrack(const Track& track) { return artPathForKey(artKeyForTrack(track)); }
 
   void Application::requestArtworkForTrack(const Track& track) {
-    if (m_playback.mock || m_library.mock) {
+    if (m_library.mock) {
       return;
     }
-    if (!m_library.connected && !m_playback.connected) {
+    if (!m_library.connected) {
       return;
     }
     const std::string key = artKeyForTrack(track);
@@ -3006,7 +3296,9 @@ namespace mpdplayer {
       return;
     }
     m_artRequested.insert(key);
-    m_worker.fetchArtwork(key, track.uri, track.realUri, artCachePathForKey(key));
+    if (m_worker != nullptr) {
+      m_worker->fetchArtwork(key, track.uri, track.realUri, artCachePathForKey(key));
+    }
   }
 
   std::string Application::artPathForArtist(const std::string& name) {
@@ -3094,6 +3386,676 @@ namespace mpdplayer {
     return findExecutableOnPath("mpv", envOrEmpty("PATH"));
   }
 
+  void Application::attachWorkerCallback(IMusicBackend* worker) {
+    if (worker == nullptr) {
+      return;
+    }
+    std::weak_ptr<void> guard = m_aliveGuard;
+    worker->setUpdateCallback([this, guard, worker](WorkerUpdate update) mutable {
+      if (guard.expired()) {
+        return;
+      }
+      applyWorkerUpdate(std::move(update), worker);
+    });
+  }
+
+  void Application::refreshWorkerAliases() {
+    if (m_browseOwned != nullptr && m_playbackOwned != nullptr) {
+      m_worker = m_browseOwned.get();
+      m_playbackWorker = m_playbackOwned.get();
+    } else if (m_browseOwned != nullptr) {
+      m_worker = m_browseOwned.get();
+      m_playbackWorker = m_worker;
+      m_playbackKind = m_browseKind;
+      m_playbackCapabilities = m_backendCapabilities;
+    } else if (m_playbackOwned != nullptr) {
+      m_playbackWorker = m_playbackOwned.get();
+      m_worker = m_playbackWorker;
+      m_browseKind = m_playbackKind;
+      m_backendCapabilities = m_playbackCapabilities;
+    }
+  }
+
+  void Application::stopAllWorkers() {
+    if (m_mpdProber != nullptr) {
+      m_mpdProber->setUpdateCallback(nullptr);
+      m_mpdProber->stop();
+      m_mpdProber.reset();
+    }
+    m_obProbeAwaiting = false;
+    if (m_browseOwned != nullptr) {
+      m_browseOwned->setUpdateCallback(nullptr);
+      m_browseOwned->stop();
+    }
+    if (m_playbackOwned != nullptr) {
+      m_playbackOwned->setUpdateCallback(nullptr);
+      m_playbackOwned->stop();
+    }
+    m_browseOwned.reset();
+    m_playbackOwned.reset();
+    m_worker = nullptr;
+    m_playbackWorker = nullptr;
+  }
+
+  void Application::ensurePlaybackFollowsBrowse() {
+    if (m_worker == nullptr) {
+      return;
+    }
+    if (m_playbackWorker == m_worker) {
+      m_playbackKind = m_browseKind;
+      m_playbackCapabilities = m_backendCapabilities;
+      return;
+    }
+    // Distinct playback backend: starting playback from the browsing
+    // source replaces it (its queue/playback belong to that source).
+    // No cross-source coordination beyond this hand-over — except
+    // pausing audible playback first when the old source's stop()
+    // would not silence it (server-side MPD playback survives a
+    // disconnect; the local engine process does not).
+    if (m_playback.state == PlayState::Play) {
+      m_playbackWorker->pauseForHandover();
+    }
+    if (m_playbackOwned != nullptr) {
+      m_playbackOwned->setUpdateCallback(nullptr);
+      m_playbackOwned->stop();
+      m_playbackOwned.reset();
+    }
+    m_playback = PlaybackSnapshot{};
+    m_playbackUpdatedAt = std::chrono::steady_clock::now();
+    m_audioOutputs.clear();
+    m_audioOutputsLoaded = false;
+    m_audioOutputsError.clear();
+    if (m_streamPlayer != nullptr) {
+      m_streamPlayer->stop();
+    }
+    hideOutputsPopup();
+    clearQueueUndo();
+    m_lyricsUri.clear();
+    m_lyricsLines.clear();
+    m_lyricsLoaded = false;
+    m_npOverrideTrack.reset();
+    refreshWorkerAliases();
+    if (m_browseKind == BackendKind::Mpd && m_worker != nullptr) {
+      m_worker->loadOutputs();
+    }
+    syncPlaybackBar();
+    refreshStatusLabels();
+  }
+
+  void Application::playBrowseContext(std::vector<std::string> uris, int startIndex) {
+    if (uris.empty()) {
+      return;
+    }
+    ensurePlaybackFollowsBrowse();
+    if (m_playbackWorker != nullptr) {
+      m_playbackWorker->playContext(std::move(uris), startIndex);
+    }
+  }
+
+  void Application::playBrowsePlaylist(const std::string& name) {
+    ensurePlaybackFollowsBrowse();
+    if (m_playbackWorker != nullptr) {
+      m_playbackWorker->playPlaylist(name);
+    }
+  }
+
+  void Application::playBrowseFolder(const std::string& path, const std::string& startUri) {
+    ensurePlaybackFollowsBrowse();
+    if (m_playbackWorker != nullptr) {
+      m_playbackWorker->playFolder(path, startUri);
+    }
+  }
+
+  std::string Application::sourceName(BackendKind kind) const {
+    switch (kind) {
+    case BackendKind::Local:
+      return "Local Library";
+    case BackendKind::Mock:
+      return "Demo library";
+    case BackendKind::Mpd:
+      return "MPD server";
+    }
+    return "MPD server";
+  }
+
+  const char* Application::sourceGlyph(BackendKind kind) const {
+    switch (kind) {
+    case BackendKind::Local:
+      return "database";
+    case BackendKind::Mock:
+      return "ghost";
+    case BackendKind::Mpd:
+      return "server";
+    }
+    return "server";
+  }
+
+  bool Application::sourceConfigured(BackendKind kind) const {
+    switch (kind) {
+    case BackendKind::Mock:
+      // Demo library: available only in --debug mode.
+      return g_debugMode;
+    case BackendKind::Local: {
+      if (const auto value = getSetting("sources.local")) {
+        return *value == "1";
+      }
+      return getSetting("backend.kind").value_or("") == "local" ||
+          getSetting("local.musicDir").has_value();
+    }
+    case BackendKind::Mpd: {
+      if (const auto value = getSetting("sources.mpd")) {
+        return *value == "1";
+      }
+      return envMpdEndpoint().has_value() || savedMpdEndpoint().has_value() ||
+          getSetting("mpd.setupDone").value_or("") == "1" ||
+          getSetting("backend.kind").value_or("") == "mpd";
+    }
+    }
+    return false;
+  }
+
+  std::vector<BackendKind> Application::configuredSources() const {
+    std::vector<BackendKind> sources;
+    for (const BackendKind kind : {BackendKind::Local, BackendKind::Mpd, BackendKind::Mock}) {
+      if (sourceConfigured(kind)) {
+        sources.push_back(kind);
+      }
+    }
+    return sources;
+  }
+
+  void Application::showSourceMenu(Node* anchor, float offsetX, float offsetY) {
+    // Horizontal glyph-only strip (no labels; names are in tooltips),
+    // opening to the right of the rail-top selector button. Reuses the
+    // entity-menu overlay/member machinery so Esc, outside-click and
+    // scene rebuilds dismiss it exactly like other menus.
+    if (anchor == nullptr || m_sceneRoot == nullptr || m_renderer == nullptr) {
+      return;
+    }
+    hideEntityMenu();
+    const float sceneW = m_sceneRoot->width();
+    const float sceneH = m_sceneRoot->height();
+
+    auto overlay = ui::inputArea({
+        .acceptedButtons = InputArea::buttonMask(BTN_LEFT),
+        .hitShape = InputArea::HitShape::Rect,
+        .width = sceneW,
+        .height = sceneH,
+        .zIndex = 999,
+        .participatesInLayout = false,
+        .onClick = [this](const InputArea::PointerData&) {
+          DeferredCall::callLater([this] { hideEntityMenu(); });
+        },
+        .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
+    });
+    m_menuOverlayNode = static_cast<Node*>(m_sceneRoot->addChild(std::move(overlay)));
+
+    auto strip = ui::row({
+        .align = FlexAlign::Center,
+        .gap = 6.0F,
+        .padding = 6.0F,
+        .fill = colorSpecFromRole(ColorRole::SurfaceContainerHigh),
+        .styleRadius = Style::radiusMd,
+        .border = colorSpecFromRole(ColorRole::OutlineVariant),
+    });
+    strip->setZIndex(1000);
+    const auto addStripButton = [&](BackendKind kind) {
+      const bool active = kind == m_browseKind;
+      // MPD has an official icon in system icon themes (mpd.svg);
+      // fall back to the generic server glyph when the theme has none.
+      const std::string iconPath =
+          kind == BackendKind::Mpd ? std::string(themeIconPath("mpd", 48)) : std::string{};
+      auto props = ui::ButtonProps{
+          .selected = active,
+          .variant = ButtonVariant::Ghost,
+          .tooltip = active ? std::format("{} (current)", sourceName(kind)) : sourceName(kind),
+          .minWidth = 40.0F,
+          .minHeight = 40.0F,
+          .styleRadius = Style::radiusMd,
+          .width = 40.0F,
+          .height = 40.0F,
+          .onClick = [this, kind] {
+            DeferredCall::callLater([this, kind] {
+              hideEntityMenu();
+              switchBrowseSource(kind);
+            });
+          },
+          .configure = [](Button& button) {
+            button.setTabStop(false);
+            button.setClipChildren(true);
+          },
+      };
+      if (iconPath.empty()) {
+        props.glyph = sourceGlyph(kind);
+        props.glyphSize = 20.0F;
+      }
+      Button* raw = static_cast<Button*>(strip->addChild(ui::button(std::move(props))));
+      if (!iconPath.empty()) {
+        // Plain image child, NOT setGlyphImageSource: the latter renders
+        // as a palette-tinted alpha mask (solid silhouette), while the
+        // official icon should keep its colors.
+        auto img = ui::image({.fit = ImageFit::Cover, .participatesInLayout = false});
+        Image* imgRaw = static_cast<Image*>(raw->addChild(std::move(img)));
+        imgRaw->setSourceFile(*m_renderer, iconPath, ImageSourceOptions{.targetSize = 96});
+        imgRaw->setFrameSize(28.0F, 28.0F);
+        imgRaw->setPosition(6.0F, 6.0F);
+      }
+    };
+    for (const BackendKind kind : configuredSources()) {
+      addStripButton(kind);
+    }
+
+    strip->measure(*m_renderer, LayoutConstraints::unconstrained());
+    const float menuW = strip->width();
+    const float menuH = strip->height();
+    m_menuNode = static_cast<Node*>(m_sceneRoot->addChild(std::move(strip)));
+    m_menuNode->layout(*m_renderer);
+
+    float anchorX = 0.0F;
+    float anchorY = 0.0F;
+    Node::mapToScene(anchor, offsetX, offsetY, anchorX, anchorY);
+    const float x = std::clamp(anchorX, 4.0F, std::max(4.0F, sceneW - menuW - 4.0F));
+    const float y = std::clamp(anchorY, 4.0F, std::max(4.0F, sceneH - menuH - 4.0F));
+    m_menuNode->setPosition(x, y);
+
+    m_menuVisible = true;
+    requestLayout();
+  }
+
+  IMusicBackend* Application::ensureMpdProber() {
+    if (m_mpdProber == nullptr) {
+      m_mpdProber = makeBackendForKind(BackendKind::Mpd);
+      attachWorkerCallback(m_mpdProber.get());
+      m_mpdProber->start();
+    }
+    return m_mpdProber.get();
+  }
+
+  IMusicBackend* Application::mpdConfigWorker() {
+    if (m_browseKind == BackendKind::Mpd && m_worker != nullptr) {
+      return m_worker;
+    }
+    if (m_playbackKind == BackendKind::Mpd && m_playbackWorker != nullptr) {
+      return m_playbackWorker;
+    }
+    return ensureMpdProber();
+  }
+
+  void Application::switchBrowseSource(BackendKind kind, bool resetPlayback) {
+    if (kind == m_browseKind && m_worker != nullptr && !resetPlayback) {
+      return;
+    }
+    const BackendKind oldPlaybackKind = m_playbackKind;
+    const bool hadDistinctPlayback =
+        m_playbackWorker != nullptr && m_worker != nullptr && m_playbackWorker != m_worker;
+    // Preserve a distinct playback backend (the bar keeps showing
+    // that source) unless the caller resets playback. Aliased at
+    // switch time: ownership of the shared instance moves to the
+    // playback slot so it survives the browsing switch.
+    const bool preservePlayback = !resetPlayback && m_playbackWorker != nullptr;
+    bool reusePlayback = false;
+    if (preservePlayback) {
+      if (!hadDistinctPlayback && m_browseOwned != nullptr) {
+        m_playbackOwned = std::move(m_browseOwned);
+        m_playbackWorker = m_playbackOwned.get();
+      } else if (hadDistinctPlayback && kind == oldPlaybackKind && m_playbackOwned != nullptr) {
+        reusePlayback = true;
+      }
+    }
+    // Stop the old browsing instance when it is not surviving as the
+    // playback backend.
+    if (m_browseOwned != nullptr) {
+      m_browseOwned->setUpdateCallback(nullptr);
+      m_browseOwned->stop();
+      m_browseOwned.reset();
+    }
+    m_worker = nullptr;
+    if (reusePlayback) {
+      m_browseOwned = std::move(m_playbackOwned);
+    } else if (!preservePlayback && hadDistinctPlayback && m_playbackOwned != nullptr) {
+      m_playbackOwned->setUpdateCallback(nullptr);
+      m_playbackOwned->stop();
+      m_playbackOwned.reset();
+    }
+    if (!preservePlayback) {
+      m_playbackWorker = nullptr;
+    }
+
+    setSetting("backend.kind", backendKindName(kind));
+    m_browseKind = kind;
+    // Replace the browsing surface wholesale (sources are never
+    // merged); the playback snapshot only resets with playback.
+    hideOutputsPopup();
+    m_connTestedValid = false;
+    m_connProbeAwaiting = false;
+    m_connApplyAwaiting = false;
+    m_connMessage.clear();
+    m_connMessageIsError = false;
+    if (!preservePlayback) {
+      m_audioOutputs.clear();
+      m_audioOutputsLoaded = false;
+      m_audioOutputsError.clear();
+      if (m_streamPlayer != nullptr) {
+        m_streamPlayer->stop();
+      }
+      clearQueueUndo();
+      m_lyricsUri.clear();
+      m_lyricsLines.clear();
+      m_lyricsLoaded = false;
+      m_npOverrideTrack.reset();
+      m_playback = PlaybackSnapshot{};
+      m_playbackKind = kind;
+    }
+    m_library = LibrarySnapshot{};
+    m_playlistTracks.clear();
+    m_playlistTracksLoaded = false;
+    m_selectedPlaylist.clear();
+    m_playlistQuery.clear();
+    m_visiblePlaylistTracks.clear();
+    m_selectedArtist.clear();
+    m_artistAlbums.clear();
+    m_artistTracks.clear();
+    m_artistGroupedItems.clear();
+    m_selectedAlbumKey.clear();
+    m_artistFilter.clear();
+    m_albumOpenedFromArtist = false;
+    m_folderPath.clear();
+    m_folderListing = FolderListing{};
+    m_folderLoaded = false;
+    m_folderRequestedFor.reset();
+    m_folderError.clear();
+    m_folderCache.clear();
+    m_millerLevels.clear();
+    m_millerRequested.clear();
+    m_albumsQuery.clear();
+    m_artistsQuery.clear();
+    m_tracksQuery.clear();
+    m_foldersQuery.clear();
+    m_playlistsQuery.clear();
+    m_queueQuery.clear();
+    if (m_globalSearchOpen) {
+      closeGlobalSearch();
+    }
+
+    const bool freshBrowse = !reusePlayback;
+    if (freshBrowse) {
+      m_browseOwned = makeBackendForKind(kind);
+    }
+    m_worker = m_browseOwned.get();
+    m_backendCapabilities = m_worker->capabilities();
+    if (m_playbackOwned != nullptr) {
+      m_playbackWorker = m_playbackOwned.get();
+    } else {
+      m_playbackWorker = m_worker;
+      m_playbackKind = kind;
+      m_playbackCapabilities = m_backendCapabilities;
+    }
+    if (freshBrowse) {
+      attachWorkerCallback(m_worker);
+    }
+    if (kind == BackendKind::Mpd) {
+      m_mpdEndpoint = resolveMpdEndpointFromSettings();
+      m_worker->configureBackend(backendConfigFor(m_mpdEndpoint.endpoint));
+    } else if (kind == BackendKind::Local) {
+      m_worker->configureBackend(BackendConfig{.endpoint = m_localMusicDir, .password = ""});
+    } else {
+      m_worker->configureBackend(BackendConfig{});
+    }
+    kLog.info("switching browsing source to {} (playlists={} outputs={} folders={} rescan={} artwork={} lyrics={})",
+              backendKindName(kind), m_backendCapabilities.playlists, m_backendCapabilities.outputs,
+              m_backendCapabilities.folders, m_backendCapabilities.rescan, m_backendCapabilities.artwork,
+              m_backendCapabilities.lyrics);
+    m_worker->start();
+    m_worker->requestLoad();
+    if (kind == BackendKind::Mpd && m_playbackWorker == m_worker) {
+      m_worker->loadOutputs();
+    }
+    // First section the new source actually supports.
+    if (m_backendCapabilities.albums) {
+      m_page = Page::Albums;
+    } else if (m_backendCapabilities.artists) {
+      m_page = Page::Artists;
+    } else if (m_backendCapabilities.tracks) {
+      m_page = Page::Tracks;
+    } else if (m_backendCapabilities.playlists) {
+      m_page = Page::Playlists;
+    } else {
+      m_page = Page::Albums;
+    }
+    m_pageBeforeOverlay = m_page;
+    // After the new backend is running: applySearchFilters can reach
+    // requestMillerListing (Miller view), which needs a live worker.
+    // rebuildVisibleAlbums first: m_visibleAlbums holds pointers into
+    // m_library.albums, which we cleared above — leaving them stale
+    // would let the Albums grid bind freed Album objects.
+    rebuildVisibleAlbums();
+    applySearchFilters();
+    requestRebuild();
+  }
+
+  void Application::openOnboarding() {
+    if (m_onboardingOpen) {
+      return;
+    }
+    std::error_code ec;
+    const bool localDirExists = std::filesystem::is_directory(m_localMusicDir, ec);
+    m_setupProbe = probeLocalMpd(envOrEmpty("PATH"), envOrEmpty("XDG_RUNTIME_DIR"), envOrEmpty("HOME"));
+    m_obEnableLocal = localDirExists || sourceConfigured(BackendKind::Local);
+    m_obEnableMpd = m_setupProbe.tcpResponds || m_setupProbe.installed || sourceConfigured(BackendKind::Mpd);
+    m_obLocalDir = m_localMusicDir;
+    m_obLocalValidated = sourceConfigured(BackendKind::Local) && localDirExists;
+    m_obLocalError.clear();
+    const MpdEndpoint& current = m_mpdEndpoint.endpoint;
+    m_obMpdHost = current.host;
+    m_obMpdPortText = isMpdSocketHost(current.host) ? "" : std::to_string(current.port == 0 ? 6600 : current.port);
+    m_obMpdPassword = current.password;
+    m_obMpdMessage.clear();
+    m_obMpdMessageIsError = false;
+    m_obProbeAwaiting = false;
+    m_obMpdTestedValid = false;
+    m_obTestedEndpoint = MpdEndpoint{};
+    m_obPendingEndpoint = MpdEndpoint{};
+    m_obMpdWasConfigured = sourceConfigured(BackendKind::Mpd);
+    m_obStep = 0;
+    m_onboardingOpen = true;
+    m_onboardingJustOpened = true;
+    if (m_globalSearchOpen) {
+      closeGlobalSearch();
+    }
+    requestRebuild();
+  }
+
+  std::optional<MpdEndpoint> Application::onboardingMpdCandidate(std::string& error) const {
+    const std::string host = trimField(m_obMpdHost);
+    MpdEndpoint endpoint;
+    endpoint.host = host;
+    endpoint.password = m_obMpdPassword;
+    if (host.empty()) {
+      error = "Enter a host name (e.g. localhost) or a Unix socket path.";
+      return std::nullopt;
+    }
+    if (isMpdSocketHost(host)) {
+      endpoint.port = 0;
+    } else if (const auto port = parseMpdPort(m_obMpdPortText)) {
+      endpoint.port = *port;
+    } else {
+      error = "Port must be a number between 1 and 65535.";
+      return std::nullopt;
+    }
+    return endpoint;
+  }
+
+  bool Application::onboardingMpdTested() const {
+    if (!m_obMpdTestedValid) {
+      return false;
+    }
+    std::string error;
+    const auto candidate = onboardingMpdCandidate(error);
+    return candidate.has_value() && *candidate == m_obTestedEndpoint;
+  }
+
+  void Application::testOnboardingMpd() {
+    if (m_obProbeAwaiting) {
+      return;
+    }
+    std::string error;
+    const auto candidate = onboardingMpdCandidate(error);
+    if (!candidate.has_value()) {
+      m_obMpdMessage = error;
+      m_obMpdMessageIsError = true;
+      m_obMpdTestedValid = false;
+      requestRebuild();
+      return;
+    }
+    m_obPendingEndpoint = *candidate;
+    m_obMpdTestedValid = false;
+    m_obProbeAwaiting = true;
+    m_obMpdMessage = std::format("Testing {}…", displayMpdEndpoint(*candidate));
+    m_obMpdMessageIsError = false;
+    kLog.info("onboarding: testing MPD connection at {}", displayMpdEndpoint(*candidate));
+    ensureMpdProber()->probeEndpoint(backendConfigFor(*candidate));
+    requestRebuild();
+  }
+
+  void Application::onboardingContinueFromWelcome() {
+    m_obStep = m_obEnableLocal ? 1 : (m_obEnableMpd ? 2 : 3);
+    requestRebuild();
+  }
+
+  void Application::onboardingBack() {
+    int step = m_obStep - 1;
+    while (step == 1 && !m_obEnableLocal) {
+      step = 0;
+    }
+    while (step == 2 && !m_obEnableMpd) {
+      step = 1;
+    }
+    m_obStep = std::max(0, step);
+    requestRebuild();
+  }
+
+  void Application::onboardingContinueFromLocal() {
+    const std::string dir = expandHomePath(m_obLocalInput != nullptr ? m_obLocalInput->value() : m_obLocalDir);
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec)) {
+      m_obLocalError = "Music folder not found: " + dir;
+      m_obLocalValidated = false;
+      requestRebuild();
+      return;
+    }
+    m_obLocalDir = dir;
+    m_obLocalValidated = true;
+    m_obLocalError.clear();
+    m_obStep = m_obEnableMpd ? 2 : 3;
+    requestRebuild();
+  }
+
+  void Application::onboardingSkipLocal() {
+    m_obEnableLocal = false;
+    m_obLocalValidated = false;
+    m_obStep = m_obEnableMpd ? 2 : 3;
+    requestRebuild();
+  }
+
+  void Application::onboardingSkipMpd() {
+    m_obEnableMpd = false;
+    m_obMpdTestedValid = false;
+    m_obMpdWasConfigured = false;
+    m_obStep = 3;
+    requestRebuild();
+  }
+
+  void Application::onboardingContinueFromMpd() {
+    if (!onboardingMpdTested()) {
+      m_obMpdMessage = "Test the connection first — Continue unlocks once the test "
+                       "passes for exactly these values (or skip MPD on this step).";
+      m_obMpdMessageIsError = true;
+      requestRebuild();
+      return;
+    }
+    m_obStep = 3;
+    requestRebuild();
+  }
+
+  void Application::finishOnboarding() {
+    if (!m_onboardingOpen) {
+      return;
+    }
+    m_obProbeAwaiting = false;
+    if (m_mpdProber != nullptr) {
+      m_mpdProber->setUpdateCallback(nullptr);
+      m_mpdProber->stop();
+      m_mpdProber.reset();
+    }
+    bool useLocal = m_obEnableLocal && m_obLocalValidated;
+    bool useMpd = m_obEnableMpd && (onboardingMpdTested() || m_obMpdWasConfigured);
+    if (useLocal) {
+      const std::string dir = expandHomePath(m_obLocalDir);
+      std::error_code ec;
+      if (!std::filesystem::is_directory(dir, ec)) {
+        useLocal = false;
+      } else {
+        m_localMusicDir = dir;
+        m_localDirText = dir;
+        setSetting("local.musicDir", dir);
+      }
+    }
+    if (useMpd) {
+      std::string error;
+      if (const auto candidate = onboardingMpdCandidate(error)) {
+        saveMpdEndpointSettings(*candidate);
+        m_mpdEndpoint = resolveMpdEndpointFromSettings();
+      } else {
+        useMpd = false;
+      }
+    }
+    if (!useLocal && !useMpd && !g_debugMode) {
+      // Neither configured in normal mode: start on the default MPD
+      // connection (the demo library is debug-only).
+      useMpd = true;
+    }
+    setSetting("sources.local", useLocal ? "1" : "0");
+    setSetting("sources.mpd", useMpd ? "1" : "0");
+    setSetting("onboarding.done", "1");
+    setSetting("mpd.setupDone", "1");
+    const BackendKind chosen = useLocal ? BackendKind::Local : (useMpd ? BackendKind::Mpd : BackendKind::Mock);
+    kLog.info("onboarding finished: local={} mpd={} -> browsing {}", useLocal, useMpd, backendKindName(chosen));
+    m_onboardingOpen = false;
+    switchBrowseSource(chosen, true);
+    requestRebuild();
+  }
+
+  void Application::commitLocalMusicDir(const std::string& text) {
+    const std::string dir = expandHomePath(text);
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec)) {
+      m_localDirError = "Music folder not found: " + dir;
+      requestRebuild();
+      return;
+    }
+    m_localDirError.clear();
+    m_localMusicDir = dir;
+    m_localDirText = dir;
+    setSetting("local.musicDir", dir);
+    setSetting("sources.local", "1");
+    if (m_browseKind == BackendKind::Local && m_worker != nullptr) {
+      m_worker->requestReconnect(BackendConfig{.endpoint = dir, .password = ""});
+    }
+    requestRebuild();
+  }
+
+  double Application::effectivePlaybackSeconds() const {
+    double elapsed = m_playback.elapsedSeconds;
+    if (m_playback.state == PlayState::Play) {
+      const double delta =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - m_playbackUpdatedAt).count();
+      if (delta > 0.0 && delta < 10.0) {
+        elapsed += delta;
+      }
+    }
+    return elapsed;
+  }
+
   void Application::syncConnectionFields(const MpdEndpoint& endpoint) {
     m_connText = connectionStringForEndpoint(endpoint);
     m_connPassword = endpoint.password;
@@ -3147,7 +4109,9 @@ namespace mpdplayer {
     m_connMessage = std::format("Testing {}…", displayMpdEndpoint(*candidate));
     m_connMessageIsError = false;
     kLog.info("testing MPD connection at {}", displayMpdEndpoint(*candidate));
-    m_worker.probeEndpoint(candidate->host, candidate->port, candidate->password);
+    if (IMusicBackend* prober = mpdConfigWorker()) {
+      prober->probeEndpoint(backendConfigFor(*candidate));
+    }
     requestRebuild();
   }
 
@@ -3171,13 +4135,27 @@ namespace mpdplayer {
       return;
     }
     saveMpdEndpointSettings(*candidate);
+    setSetting("sources.mpd", "1");
     m_mpdEndpoint = ResolvedMpdEndpoint{*candidate, MpdEndpointSource::Gui};
     m_connPendingEndpoint = *candidate;
-    m_connApplyAwaiting = true;
-    m_connMessage = std::format("Connecting to {}…", displayMpdEndpoint(*candidate));
-    m_connMessageIsError = false;
-    kLog.info("connecting to MPD at {} (saved from Settings)", displayMpdEndpoint(*candidate));
-    m_worker.requestReconnect(candidate->host, candidate->port, candidate->password);
+    IMusicBackend* target = m_browseKind == BackendKind::Mpd
+        ? m_worker
+        : (m_playbackKind == BackendKind::Mpd ? m_playbackWorker : nullptr);
+    if (target != nullptr) {
+      m_connApplyAwaiting = true;
+      m_connMessage = std::format("Connecting to {}…", displayMpdEndpoint(*candidate));
+      m_connMessageIsError = false;
+      kLog.info("connecting to MPD at {} (saved from Settings)", displayMpdEndpoint(*candidate));
+      target->requestReconnect(backendConfigFor(*candidate));
+    } else {
+      // No live MPD source right now: the saved server joins the
+      // source selector; switching to it connects.
+      m_connApplyAwaiting = false;
+      m_connMessage = std::format(
+          "Saved {} — it is now in the source selector (top right). Switch to MPD to connect.",
+          displayMpdEndpoint(*candidate));
+      m_connMessageIsError = false;
+    }
     requestRebuild();
   }
 
@@ -3195,6 +4173,10 @@ namespace mpdplayer {
   // port/path setting changes apply within a second.
   void Application::updateLocalStreamPlayback() {
     if (m_streamPlayer == nullptr) {
+      return;
+    }
+    if (m_playbackKind != BackendKind::Mpd) {
+      m_streamPlayer->stop();
       return;
     }
     bool streamOutputOn = false;
@@ -3216,7 +4198,14 @@ namespace mpdplayer {
 
   void Application::refreshStatusLabels() {
     if (m_statusLabel != nullptr) {
-      if (m_library.connected || m_playback.connected) {
+      if (m_browseKind == BackendKind::Local) {
+        m_statusLabel->setText(m_library.connected ? "Local music folder"
+                             : !m_library.error.empty()                       ? m_library.error
+                             : !m_playback.error.empty()                      ? m_playback.error
+                                                                              : "Loading local library…");
+      } else if (m_browseKind == BackendKind::Mock) {
+        m_statusLabel->setText("Demo library");
+      } else if (m_library.connected) {
         m_statusLabel->setText("Connected to MPD");
       } else if (m_library.mock || m_playback.mock) {
         m_statusLabel->setText("Disconnected — mock library");
@@ -3227,15 +4216,19 @@ namespace mpdplayer {
       }
     }
     if (m_errorLabel != nullptr) {
-      const std::string& error = !m_playback.error.empty() ? m_playback.error : m_library.error;
+      const std::string& error = !m_library.error.empty() ? m_library.error : m_playback.error;
       const bool showPlaylistError =
           !m_playlistError.empty() && std::chrono::steady_clock::now() < m_playlistErrorDeadline;
       const bool show = !error.empty() || showPlaylistError;
       m_errorLabel->setVisible(show);
       if (!error.empty()) {
-        const std::string& host = !m_playback.serverHost.empty() ? m_playback.serverHost : m_mpdEndpoint.endpoint.host;
-        const unsigned port = !m_playback.serverHost.empty() ? m_playback.serverPort : m_mpdEndpoint.endpoint.port;
-        m_errorLabel->setText(std::format("{} — {}", displayMpdEndpoint(host, port), error));
+        if (m_browseKind == BackendKind::Mpd) {
+          const std::string& host = !m_playback.serverHost.empty() ? m_playback.serverHost : m_mpdEndpoint.endpoint.host;
+          const unsigned port = !m_playback.serverHost.empty() ? m_playback.serverPort : m_mpdEndpoint.endpoint.port;
+          m_errorLabel->setText(std::format("{} — {}", displayMpdEndpoint(host, port), error));
+        } else {
+          m_errorLabel->setText(error);
+        }
       } else if (showPlaylistError) {
         m_errorLabel->setText(m_playlistError);
       }
@@ -3543,31 +4536,69 @@ namespace mpdplayer {
     MprisActions actions;
     // All actions run on the bus thread; marshal to the UI thread so
     // worker calls happen exactly like button clicks do.
-    const auto toggle = [this] { DeferredCall::callLater([this] { m_worker.togglePause(); }); };
+    const auto toggle = [this] {
+      DeferredCall::callLater([this] {
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->togglePause();
+        }
+      });
+    };
     actions.play = toggle;
     actions.pause = toggle;
     actions.playPause = toggle;
-    actions.stop = [this] { DeferredCall::callLater([this] { m_worker.stopPlayback(); }); };
-    actions.next = [this] { DeferredCall::callLater([this] { m_worker.playNext(); }); };
-    actions.previous = [this] { DeferredCall::callLater([this] { m_worker.playPrevious(); }); };
+    actions.stop = [this] {
+      DeferredCall::callLater([this] {
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->stopPlayback();
+        }
+      });
+    };
+    actions.next = [this] {
+      DeferredCall::callLater([this] {
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->playNext();
+        }
+      });
+    };
+    actions.previous = [this] {
+      DeferredCall::callLater([this] {
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->playPrevious();
+        }
+      });
+    };
     actions.seekTo = [this](double seconds) {
-      DeferredCall::callLater([this, seconds] { m_worker.seekCurrent(seconds); });
+      DeferredCall::callLater([this, seconds] {
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->seekCurrent(seconds);
+        }
+      });
     };
     actions.setVolume = [this](double volume) {
       const int level = static_cast<int>(std::round(std::clamp(volume, 0.0, 1.0) * 100.0));
       DeferredCall::callLater([this, level] {
-        m_worker.setVolume(level);
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->setVolume(level);
+        }
         if (m_streamPlayer != nullptr) {
           m_streamPlayer->setVolume(level);
         }
       });
     };
     actions.setShuffle = [this](bool shuffle) {
-      DeferredCall::callLater([this, shuffle] { m_worker.setShuffle(shuffle); });
+      DeferredCall::callLater([this, shuffle] {
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->setShuffle(shuffle);
+        }
+      });
     };
     actions.setLoopStatus = [this](const std::string& status) {
       const int mode = status == "Playlist" ? 1 : status == "Track" ? 2 : 0;
-      DeferredCall::callLater([this, mode] { m_worker.setRepeatMode(mode); });
+      DeferredCall::callLater([this, mode] {
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->setRepeatMode(mode);
+        }
+      });
     };
     actions.openUri = [this](const std::string& uri) {
       std::string path = uri;
@@ -3577,7 +4608,7 @@ namespace mpdplayer {
       DeferredCall::callLater([this, path] {
         if (!path.empty()) {
           clearQueueUndo();
-          m_worker.playContext({path}, 0);
+          playBrowseContext({path}, 0);
         }
       });
     };
@@ -3602,7 +4633,9 @@ namespace mpdplayer {
     m_settingsDialogJustOpened = true;
     syncConnectionFields(m_mpdEndpoint.endpoint);
     m_settingsScrollState = ScrollViewState{};
-    m_worker.loadOutputs();
+    if (m_playbackWorker != nullptr && m_playbackCapabilities.outputs) {
+      m_playbackWorker->loadOutputs();
+    }
     requestRebuild();
   }
 
@@ -3681,15 +4714,26 @@ namespace mpdplayer {
       return;
     }
     saveMpdEndpointSettings(endpoint);
+    setSetting("sources.mpd", "1");
     m_mpdEndpoint = ResolvedMpdEndpoint{endpoint, MpdEndpointSource::Gui};
     m_setupError.clear();
-    m_setupAwaitingConnection = true;
-    kLog.info("connecting to MPD at {} (saved from setup dialog)", displayMpdEndpoint(endpoint));
-    m_worker.requestReconnect(endpoint.host, endpoint.port, endpoint.password);
+    IMusicBackend* target = m_browseKind == BackendKind::Mpd
+        ? m_worker
+        : (m_playbackKind == BackendKind::Mpd ? m_playbackWorker : nullptr);
+    if (target != nullptr) {
+      m_setupAwaitingConnection = true;
+      kLog.info("connecting to MPD at {} (saved from setup dialog)", displayMpdEndpoint(endpoint));
+      target->requestReconnect(backendConfigFor(endpoint));
+    } else {
+      m_setupDialogOpen = false;
+    }
     requestRebuild();
   }
 
   void Application::toggleGlobalSearch() {
+    if (!m_backendCapabilities.search) {
+      return;
+    }
     if (m_settingsDialogOpen) {
       closeSettingsDialog();
     }
@@ -4407,7 +5451,7 @@ namespace mpdplayer {
       }
       return;
     }
-    if (!m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible && event.pressed && !event.preedit && matchesBinding(m_bindGlobalSearch, event)) {
+    if (!m_onboardingOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible && event.pressed && !event.preedit && matchesBinding(m_bindGlobalSearch, event)) {
       toggleGlobalSearch();
       return;
     }
@@ -4421,6 +5465,34 @@ namespace mpdplayer {
         (event.sym == XKB_KEY_Escape || matchesBinding(m_bindBack, event))) {
       dismissPrompt();
       return;
+    }
+    // The onboarding wizard renders topmost, so it gets Esc/Enter
+    // first. Enter advances (buttons are not tab stops app-wide):
+    // welcome -> next step, local folder -> validate+advance, MPD
+    // fields -> test, Ctrl+Enter on the MPD step -> continue (once
+    // tested), summary -> finish.
+    if (m_onboardingOpen && event.pressed && !event.preedit) {
+      if (event.sym == XKB_KEY_Escape || matchesBinding(m_bindBack, event)) {
+        finishOnboarding();
+        return;
+      }
+      if (event.sym == XKB_KEY_Return || event.sym == XKB_KEY_KP_Enter) {
+        const bool ctrl = (event.modifiers & KeyMod::Ctrl) != 0;
+        if (m_obStep == 0) {
+          onboardingContinueFromWelcome();
+        } else if (m_obStep == 1) {
+          onboardingContinueFromLocal();
+        } else if (m_obStep == 2) {
+          if (ctrl) {
+            onboardingContinueFromMpd();
+          } else {
+            testOnboardingMpd();
+          }
+        } else {
+          finishOnboarding();
+        }
+        return;
+      }
     }
     // The setup dialog renders above Settings, so it gets Esc next.
     if (m_setupDialogOpen && event.pressed && !event.preedit &&
@@ -4444,7 +5516,7 @@ namespace mpdplayer {
     // shortcuts, and pages without a search field are unaffected.
     const bool boundToAction = matchesBinding(m_bindTogglePause, event) || matchesBinding(m_bindNext, event) ||
         matchesBinding(m_bindPrevious, event) || matchesBinding(m_bindBack, event);
-    if (!boundToAction && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible && !m_globalSearchOpen && !m_searchFieldFocused &&
+    if (!boundToAction && !m_onboardingOpen && !m_onboardingOpen && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible && !m_globalSearchOpen && !m_searchFieldFocused &&
         m_searchInput != nullptr && event.pressed &&
         !event.preedit && event.utf32 >= 0x21 && event.utf32 != 0x7f &&
         (event.modifiers & kStrictBindingMods) == 0) {
@@ -4471,21 +5543,27 @@ namespace mpdplayer {
           return;
         }
       }
-    } else if (m_searchFieldFocused && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible) {
+    } else if (m_searchFieldFocused && !m_onboardingOpen && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible) {
       if (event.pressed && !event.preedit && matchesBinding(m_bindBack, event)) {
         clearActiveSearch();
         setSearchExpanded(false);
         return;
       }
-    } else if (!m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible) {
+    } else if (!m_onboardingOpen && !m_settingsDialogOpen && !m_setupDialogOpen && !m_promptOpen && !m_outputsPopupVisible) {
       if (event.pressed && !event.preedit) {
         bool handled = true;
         if (matchesBinding(m_bindTogglePause, event)) {
-          m_worker.togglePause();
+          if (m_playbackWorker != nullptr) {
+            m_playbackWorker->togglePause();
+          }
         } else if (matchesBinding(m_bindNext, event)) {
-          m_worker.playNext();
+          if (m_playbackWorker != nullptr) {
+            m_playbackWorker->playNext();
+          }
         } else if (matchesBinding(m_bindPrevious, event)) {
-          m_worker.playPrevious();
+          if (m_playbackWorker != nullptr) {
+            m_playbackWorker->playPrevious();
+          }
         } else if (matchesBinding(m_bindUndo, event)) {
           undoQueueAction();
         } else if (matchesBinding(m_bindRedo, event)) {
@@ -4502,6 +5580,8 @@ namespace mpdplayer {
             m_clearArmed = false;
             m_page = m_pageBeforeOverlay;
           } else if (m_page == Page::NowPlaying) {
+            m_page = m_pageBeforeOverlay;
+          } else if (m_page == Page::Lyrics) {
             m_page = m_pageBeforeOverlay;
           } else if (m_page == Page::AlbumDetail) {
             m_page = (m_albumOpenedFromArtist && !m_selectedArtist.empty()) ? Page::ArtistDetail : Page::Albums;
