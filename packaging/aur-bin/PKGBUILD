@@ -32,6 +32,7 @@ optdepends=(
   'mpd: the MPD server Sirinia controls'
   'mpv: local HTTP stream playback (optional)'
 )
+options=('!debug')
 provides=('sirinia')
 conflicts=('sirinia' 'sirinia-git')
 source_x86_64=("https://github.com/Mrslimek/SiriniaPlayer/releases/download/v${pkgver}/sirinia-${pkgver}-x86_64.tar.xz")
