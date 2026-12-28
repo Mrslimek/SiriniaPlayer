@@ -3,17 +3,18 @@
 #include <gio/gio.h>
 
 #include <functional>
+#include <mutex>
 #include <string>
 
 namespace mpdplayer {
 
   // System folder picker via xdg-desktop-portal
   // (org.freedesktop.portal.FileChooser.OpenFile with directory=true)
-  // instead of a hand-rolled dialog. Uses its own GMainContext
-  // (MPRIS owns the default context on its thread); pump() must be
-  // called regularly from the UI poll loop so the callback lands on
-  // the UI thread. Callback receives the chosen absolute path, or an
-  // empty string on cancel/unavailable.
+  // instead of a hand-rolled dialog. Uses the shared session
+  // connection on the default main context (the same one the MPRIS
+  // thread runs); pump() must be called regularly from the UI poll
+  // loop. The user callback is always delivered on the UI thread via
+  // DeferredCall, with an empty path on cancel/unavailable.
   class FolderChooser {
   public:
     using Callback = std::function<void(const std::string& path)>;
@@ -32,10 +33,10 @@ namespace mpdplayer {
     static void onCallDone(GObject* source, GAsyncResult* result, void* userData);
     void finish(const std::string& path);
 
-    GMainContext* m_context = nullptr;
     GDBusConnection* m_connection = nullptr;
     GDBusProxy* m_proxy = nullptr;
     GCancellable* m_cancellable = nullptr;
+    std::mutex m_mutex;
     guint m_signalId = 0;
     Callback m_callback;
   };

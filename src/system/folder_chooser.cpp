@@ -1,5 +1,6 @@
 #include "system/folder_chooser.hpp"
 
+#include "core/deferred_call.h"
 #include "core/log.h"
 
 #include <unistd.h>
@@ -14,26 +15,14 @@ namespace mpdplayer {
     constexpr Logger kLog("folder-chooser");
   }
 
-  FolderChooser::FolderChooser() : m_context(g_main_context_new()) {
-    // Private connection bound to our own context (the shared session
-    // connection belongs to MPRIS's default context/thread), then
-    // restore the previous default.
-    g_main_context_push_thread_default(m_context);
+  FolderChooser::FolderChooser() {
     GError* error = nullptr;
-    std::string busAddress = g_getenv("DBUS_SESSION_BUS_ADDRESS") != nullptr
-        ? g_getenv("DBUS_SESSION_BUS_ADDRESS")
-        : std::string("unix:path=") +
-            (g_getenv("XDG_RUNTIME_DIR") != nullptr ? g_getenv("XDG_RUNTIME_DIR") : "/tmp") + "/bus";
-    m_connection = g_dbus_connection_new_for_address_sync(
-        busAddress.c_str(),
-        GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
-        nullptr, nullptr, &error);
+    m_connection = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
     if (m_connection != nullptr) {
       m_proxy = g_dbus_proxy_new_sync(m_connection, G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES, nullptr,
                                       "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
                                       "org.freedesktop.portal.FileChooser", nullptr, &error);
     }
-    g_main_context_pop_thread_default(m_context);
     if (error != nullptr) {
       kLog.warn("file chooser portal unavailable: {}", error->message);
       g_error_free(error);
@@ -46,8 +35,13 @@ namespace mpdplayer {
       g_cancellable_cancel(m_cancellable);
       g_object_unref(m_cancellable);
     }
-    if (m_connection != nullptr && m_signalId != 0) {
-      g_dbus_connection_signal_unsubscribe(m_connection, m_signalId);
+    {
+      std::scoped_lock lock(m_mutex);
+      if (m_connection != nullptr && m_signalId != 0) {
+        g_dbus_connection_signal_unsubscribe(m_connection, m_signalId);
+        m_signalId = 0;
+      }
+      m_callback = nullptr;
     }
     if (m_proxy != nullptr) {
       g_object_unref(m_proxy);
@@ -55,25 +49,42 @@ namespace mpdplayer {
     if (m_connection != nullptr) {
       g_object_unref(m_connection);
     }
-    if (m_context != nullptr) {
-      g_main_context_unref(m_context);
-    }
   }
 
   void FolderChooser::chooseDirectory(const std::string& title, const std::string& initialDir, Callback callback) {
-    if (m_callback) {
-      kLog.warn("file chooser already open; ignoring new request");
-      return;
+    {
+      std::scoped_lock lock(m_mutex);
+      if (m_callback) {
+        kLog.warn("file chooser already open; ignoring new request");
+        return;
+      }
+      m_callback = std::move(callback);
     }
     if (m_proxy == nullptr || m_connection == nullptr) {
       kLog.warn("file chooser portal unavailable");
-      callback("");
+      finish("");
       return;
     }
     static std::atomic<unsigned> counter{0};
     const std::string token =
         "sirinia" + std::to_string(static_cast<long>(::getpid())) + "_" + std::to_string(counter.fetch_add(1));
-    m_callback = std::move(callback);
+    std::string sender = g_dbus_connection_get_unique_name(m_connection);
+    sender.erase(std::remove(sender.begin(), sender.end(), ':'), sender.end());
+    std::ranges::replace(sender, '.', '_');
+    const std::string requestPath = "/org/freedesktop/portal/desktop/request/" + sender + "/" + token;
+
+    const guint signalId = g_dbus_connection_signal_subscribe(
+        m_connection, "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response",
+        requestPath.c_str(), nullptr, G_DBUS_SIGNAL_FLAGS_NONE, &FolderChooser::onResponse, this, nullptr);
+    if (signalId == 0) {
+      kLog.warn("could not subscribe to portal response");
+      finish("");
+      return;
+    }
+    {
+      std::scoped_lock lock(m_mutex);
+      m_signalId = signalId;
+    }
 
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE("a{sv}"));
@@ -90,59 +101,35 @@ namespace mpdplayer {
       g_variant_builder_add(&options, "{sv}", "current_folder", currentFolder);
     }
     // For container types g_variant_new takes the builder itself.
-    GVariant* params = g_variant_new("(ssa{sv})", "", title.c_str(), &options);
     // The call consumes `params`.
-    g_dbus_proxy_call(m_proxy, "OpenFile", params, G_DBUS_CALL_FLAGS_NONE, -1, m_cancellable, &FolderChooser::onCallDone,
-                      this);
+    GVariant* params = g_variant_new("(ssa{sv})", "", title.c_str(), &options);
+    g_dbus_proxy_call(m_proxy, "OpenFile", params, G_DBUS_CALL_FLAGS_NONE, -1, m_cancellable,
+                      &FolderChooser::onCallDone, this);
   }
 
   void FolderChooser::pump() {
-    if (m_context != nullptr) {
-      g_main_context_iteration(m_context, FALSE);
-    }
+    g_main_context_iteration(nullptr, FALSE);
   }
 
   void FolderChooser::onCallDone(GObject* source, GAsyncResult* result, void* userData) {
     auto* self = static_cast<FolderChooser*>(userData);
     GError* error = nullptr;
-    GVariant* response =
-        g_dbus_proxy_call_finish(G_DBUS_PROXY(source), result, &error);
+    GVariant* response = g_dbus_proxy_call_finish(G_DBUS_PROXY(source), result, &error);
     if (error != nullptr) {
       kLog.warn("file chooser request failed: {}", error->message);
       g_error_free(error);
       self->finish("");
       return;
     }
-    // Subscribe to the exact request object the frontend created for
-    // us (its path is not reliably derivable from sender + token).
-    // Subscribe before unreffing the reply: `handle` borrows its storage.
-    const char* handle = nullptr;
-    g_variant_get(response, "(o)", &handle);
-    kLog.info("portal OpenFile reply handle='{}'", handle != nullptr ? handle : "(null)");
-    if (handle == nullptr) {
-      g_variant_unref(response);
-      self->finish("");
-      return;
-    }
-    self->m_signalId = g_dbus_connection_signal_subscribe(self->m_connection, "org.freedesktop.portal.Desktop",
-                                                          "org.freedesktop.portal.Request", "Response", handle,
-                                                          nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
-                                                          &FolderChooser::onResponse, self, nullptr);
     g_variant_unref(response);
-    if (self->m_signalId == 0) {
-      kLog.warn("could not subscribe to portal response");
-      self->finish("");
-    } else {
-      kLog.info("subscribed to portal response id={}", self->m_signalId);
-    }
-    // The user's choice arrives via the Response signal.
+    // The user's choice arrives via the Response signal (subscribed
+    // before the call, at the derived request path).
   }
 
   void FolderChooser::onResponse(GDBusConnection* /*connection*/, const char* /*senderName*/,
                                  const char* /*objectPath*/, const char* /*interfaceName*/,
                                  const char* /*signalName*/, GVariant* parameters, void* userData) {
     auto* self = static_cast<FolderChooser*>(userData);
-    kLog.info("portal Response signal received");
     guint32 code = 1;
     GVariant* results = nullptr;
     g_variant_get(parameters, "(u@a{sv})", &code, &results);
@@ -169,14 +156,22 @@ namespace mpdplayer {
   }
 
   void FolderChooser::finish(const std::string& path) {
-    if (m_connection != nullptr && m_signalId != 0) {
-      g_dbus_connection_signal_unsubscribe(m_connection, m_signalId);
+    Callback callback;
+    guint signalId = 0;
+    {
+      std::scoped_lock lock(m_mutex);
+      callback = std::move(m_callback);
+      m_callback = nullptr;
+      signalId = m_signalId;
       m_signalId = 0;
     }
-    Callback callback = std::move(m_callback);
-    m_callback = nullptr;
+    if (m_connection != nullptr && signalId != 0) {
+      g_dbus_connection_signal_unsubscribe(m_connection, signalId);
+    }
     if (callback) {
-      callback(path);
+      // Callbacks may dispatch on the MPRIS thread; always deliver
+      // the user callback on the UI thread.
+      DeferredCall::callLater([callback = std::move(callback), path] { callback(path); });
     }
   }
 
