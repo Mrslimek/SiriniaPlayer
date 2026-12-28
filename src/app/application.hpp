@@ -69,6 +69,7 @@ namespace mpdplayer {
     ArtistDetail,
     Settings,
     NowPlaying,
+    Lyrics,
   };
 
   enum class DatabaseUpdateState : std::uint8_t { Idle, Running, Done };
@@ -299,6 +300,8 @@ namespace mpdplayer {
     void openQueueView();
     void closeQueueView();
     void toggleNowPlayingView();
+    void toggleLyricsView();
+    void closeLyricsView();
     void openNowPlayingView();
     void closeNowPlayingView();
     void requestLayout();
@@ -717,7 +720,6 @@ namespace mpdplayer {
     // Lyrics panel (track details): fetched on demand for the track
     // in m_lyricsUri, rendered only when the active backend supports
     // lyrics (m_backendCapabilities.lyrics).
-    bool m_lyricsOpen = false;
     std::string m_lyricsUri;
     bool m_lyricsLoaded = false;
     std::vector<LyricLine> m_lyricsLines;

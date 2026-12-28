@@ -1674,8 +1674,10 @@ namespace mpdplayer {
     m_queueQuery.clear();
     m_searchExpanded = false;
     m_clearArmed = false;
-    if (m_page != Page::Queue) {
+    if (m_page != Page::Queue && m_page != Page::Lyrics) {
       m_pageBeforeOverlay = m_page;
+    }
+    if (m_page != Page::Queue) {
       m_page = Page::Queue;
     }
     requestRebuild();
@@ -1925,8 +1927,10 @@ namespace mpdplayer {
   }
 
   void Application::openNowPlayingView() {
-    if (m_page != Page::NowPlaying) {
+    if (m_page != Page::NowPlaying && m_page != Page::Lyrics) {
       m_pageBeforeOverlay = m_page;
+    }
+    if (m_page != Page::NowPlaying) {
       m_page = Page::NowPlaying;
     }
     requestRebuild();
@@ -1949,6 +1953,33 @@ namespace mpdplayer {
     }
   }
 
+  void Application::closeLyricsView() {
+    if (m_page == Page::Lyrics) {
+      m_page = m_pageBeforeOverlay;
+    }
+    requestRebuild();
+  }
+
+  void Application::toggleLyricsView() {
+    if (m_page == Page::Lyrics) {
+      closeLyricsView();
+      return;
+    }
+    if (m_page != Page::Queue && m_page != Page::NowPlaying) {
+      m_pageBeforeOverlay = m_page;
+    }
+    m_page = Page::Lyrics;
+    if (m_playback.current.has_value() && m_lyricsUri != m_playback.current->uri) {
+      m_lyricsUri = m_playback.current->uri;
+      m_lyricsLoaded = false;
+      m_lyricsLines.clear();
+      m_lyricsScrollState = ScrollViewState{};
+      m_lyricHighlighted = -2;
+      m_worker->fetchLyrics(*m_playback.current);
+    }
+    requestRebuild();
+  }
+
   void Application::goToPage(Page page) {
     if (page == Page::Settings) {
       openSettingsDialog();
@@ -1957,7 +1988,7 @@ namespace mpdplayer {
     // Switching sidebar tabs clears contextual searches so a stale
     // filter doesn't resurrect on return. Coming from the Queue /
     // track-details overlays preserves the underlying section's state.
-    const bool fromOverlay = m_page == Page::Queue || m_page == Page::NowPlaying;
+    const bool fromOverlay = m_page == Page::Queue || m_page == Page::NowPlaying || m_page == Page::Lyrics;
     if (!fromOverlay && page != m_page) {
       m_albumsQuery.clear();
       m_artistsQuery.clear();
@@ -3217,7 +3248,6 @@ namespace mpdplayer {
     m_connMessage.clear();
     m_connMessageIsError = false;
     clearQueueUndo();
-    m_lyricsOpen = false;
     m_lyricsUri.clear();
     m_lyricsLines.clear();
     m_lyricsLoaded = false;
@@ -4739,6 +4769,8 @@ namespace mpdplayer {
             m_clearArmed = false;
             m_page = m_pageBeforeOverlay;
           } else if (m_page == Page::NowPlaying) {
+            m_page = m_pageBeforeOverlay;
+          } else if (m_page == Page::Lyrics) {
             m_page = m_pageBeforeOverlay;
           } else if (m_page == Page::AlbumDetail) {
             m_page = (m_albumOpenedFromArtist && !m_selectedArtist.empty()) ? Page::ArtistDetail : Page::Albums;
