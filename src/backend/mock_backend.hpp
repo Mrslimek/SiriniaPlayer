@@ -84,6 +84,7 @@ namespace mpdplayer {
 
     void fetchArtwork(const std::string& key, const std::string& uri, const std::string& realUri,
                       const std::filesystem::path& cachePath) override;
+    void fetchLyrics(const Track& track) override;
 
   private:
     enum class JobKind : std::uint8_t {
@@ -124,6 +125,7 @@ namespace mpdplayer {
       LoadPlaylistTracks,
       SyncPlaylists,
       FetchArtwork,
+      FetchLyrics,
       LoadFolder,
       PlayFolder,
       Reconnect,     // never enqueued; kept for parity with MpdWorker jobs

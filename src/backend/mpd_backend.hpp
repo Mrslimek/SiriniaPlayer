@@ -74,6 +74,7 @@ namespace mpdplayer {
 
     void fetchArtwork(const std::string& key, const std::string& uri, const std::string& realUri,
                       const std::filesystem::path& cachePath) override;
+    void fetchLyrics(const Track& track) override;
 
   private:
     [[nodiscard]] IMusicBackend* activeBackend();

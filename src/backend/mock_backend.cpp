@@ -62,7 +62,12 @@ namespace mpdplayer {
 
   BackendCapabilities MockBackend::capabilities() const {
     // No artwork fetching: mock tracks have no real covers to fetch.
-    return BackendCapabilities{.playlists = true, .outputs = true, .folders = true, .rescan = true, .artwork = false};
+    return BackendCapabilities{.playlists = true,
+                               .outputs = true,
+                               .folders = true,
+                               .rescan = true,
+                               .artwork = false,
+                               .lyrics = true};
   }
 
   void MockBackend::configureBackend(BackendConfig config) {
@@ -192,6 +197,13 @@ namespace mpdplayer {
                                  const std::filesystem::path& cachePath) {
     enqueue(Job{.kind = JobKind::FetchArtwork, .uri = uri, .realUri = realUri, .key = key, .path = cachePath});
   }
+  void MockBackend::fetchLyrics(const Track& track) {
+    // Job fields: uri = track uri, name = title, key = "artist — album".
+    enqueue(Job{.kind = JobKind::FetchLyrics,
+                .uri = track.uri,
+                .name = track.displayTitle(),
+                .key = track.displayArtist() + " — " + track.album});
+  }
   void MockBackend::renamePlaylist(const std::string& from, const std::string& to) {
     // Job fields: uri = old name, name = new name.
     enqueue(Job{.kind = JobKind::RenamePlaylist, .uri = from, .name = to});
@@ -286,6 +298,22 @@ namespace mpdplayer {
       ensureInitialized();
       syncPlaylistInfos();
       postPlaylistMetadata(m_library.playlists, job.a != 0);
+      return;
+    }
+    if (job.kind == JobKind::FetchLyrics) {
+      WorkerUpdate update;
+      update.kind = WorkerUpdate::Kind::Lyrics;
+      update.lyricsUri = job.uri;
+      update.lyricsOk = !job.uri.empty();
+      if (update.lyricsOk) {
+        update.lyricsLines = {
+            LyricLine{.timeSeconds = 0.0, .text = "(mock lyrics)"},
+            LyricLine{.timeSeconds = 5.0, .text = job.name},
+            LyricLine{.timeSeconds = 15.0, .text = job.key},
+            LyricLine{.timeSeconds = 30.0, .text = "(synced demo line)"},
+        };
+      }
+      post(std::move(update));
       return;
     }
     if (job.kind == JobKind::FetchArtwork) {

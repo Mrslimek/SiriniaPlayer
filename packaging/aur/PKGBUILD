@@ -23,6 +23,7 @@ depends=(
   'libmpdclient>=2.23'
   'libwebp'
   'libxkbcommon'
+  'taglib'
   'librsvg'
   'pango'
   'wayland'

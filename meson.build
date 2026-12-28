@@ -24,6 +24,7 @@ libmpdclient_dep = dependency('libmpdclient', version: '>=2.23')
 threads_dep = dependency('threads')
 libcurl_dep = dependency('libcurl')
 nlohmann_json_dep = dependency('nlohmann_json')
+taglib_dep = dependency('taglib')
 
 executable('sirinia',
   sources: files(
@@ -32,6 +33,7 @@ executable('sirinia',
     'src/models/models.cpp',
     'src/backend/mpd_backend.cpp',
     'src/backend/mock_backend.cpp',
+    'src/backend/local_backend.cpp',
     'src/backend/mpd/mpd_client.cpp',
     'src/backend/mpd/mpd_endpoint.cpp',
     'src/backend/mpd/mpd_worker.cpp',
@@ -50,6 +52,7 @@ executable('sirinia',
     threads_dep,
     libcurl_dep,
     nlohmann_json_dep,
+    taglib_dep,
   ],
   include_directories: include_directories('src'),
   cpp_args: [

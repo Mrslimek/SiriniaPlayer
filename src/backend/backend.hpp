@@ -28,6 +28,7 @@ namespace mpdplayer {
     bool folders = false;   // directory browsing
     bool rescan = false;    // trigger a library rescan
     bool artwork = true;    // cover artwork fetching
+    bool lyrics = false;    // embedded/sidecar/server lyrics for tracks
   };
 
   // One music source + playback backend (MPD today; local files and
@@ -125,6 +126,9 @@ namespace mpdplayer {
     // Artwork
     virtual void fetchArtwork(const std::string& key, const std::string& uri, const std::string& realUri,
                               const std::filesystem::path& cachePath) = 0;
+    // Lyrics for one track (embedded/sidecar/server); posts a Lyrics
+    // update with lyricsUri echoing track.uri (ok=false when none).
+    virtual void fetchLyrics(const Track& track) = 0;
 
   protected:
     IMusicBackend() = default;

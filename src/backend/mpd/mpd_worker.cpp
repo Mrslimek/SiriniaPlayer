@@ -254,6 +254,8 @@ namespace mpdplayer {
     enqueue(Job{.kind = JobKind::FetchArtwork, .uri = uri, .realUri = realUri, .key = key, .path = cachePath});
   }
 
+  void MpdWorker::fetchLyrics(const Track& track) { enqueue(Job{.kind = JobKind::FetchLyrics, .uri = track.uri}); }
+
   void MpdWorker::threadLoop() {
     for (;;) {
       Job job;
@@ -541,6 +543,17 @@ namespace mpdplayer {
         postLibrary();
         postPlayback();
       }
+      return;
+    }
+
+    if (job.kind == JobKind::FetchLyrics) {
+      // libmpdclient exposes no lyrics channel; MPD reports
+      // capabilities.lyrics = false, so this always misses.
+      WorkerUpdate update;
+      update.kind = WorkerUpdate::Kind::Lyrics;
+      update.lyricsUri = job.uri;
+      update.lyricsOk = false;
+      post(std::move(update));
       return;
     }
 
@@ -932,6 +945,7 @@ namespace mpdplayer {
     }
     case JobKind::Refresh:
     case JobKind::Load:
+    case JobKind::FetchLyrics: // handled above
     case JobKind::FetchArtwork:
     case JobKind::SyncPlaylists: // handled above
     case JobKind::Reconnect:     // handled above

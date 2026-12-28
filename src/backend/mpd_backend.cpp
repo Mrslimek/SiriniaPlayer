@@ -208,5 +208,6 @@ namespace mpdplayer {
                                 const std::filesystem::path& cachePath) {
     activeBackend()->fetchArtwork(key, uri, realUri, cachePath);
   }
+  void MpdBackend::fetchLyrics(const Track& track) { activeBackend()->fetchLyrics(track); }
 
 } // namespace mpdplayer
