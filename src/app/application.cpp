@@ -412,6 +412,12 @@ namespace mpdplayer {
       setSetting("mpd.setupDone", "1");
     }
 
+    // Generic backend configuration for the active MPD endpoint
+    // (single connection string; see BackendConfig).
+    BackendConfig backendConfigFor(const MpdEndpoint& endpoint) {
+      return BackendConfig{.endpoint = connectionStringForEndpoint(endpoint), .password = endpoint.password};
+    }
+
     std::string envOrEmpty(const char* name) {
       const char* value = std::getenv(name);
       return value != nullptr ? value : "";
@@ -530,6 +536,7 @@ namespace mpdplayer {
 
   Application::Application() {
     m_worker = std::make_unique<MpdBackend>();
+    m_backendCapabilities = m_worker->capabilities();
     m_streamPlayer = std::make_unique<LocalStreamPlayer>();
     m_albumAdapter = std::make_unique<AlbumGridAdapter>();
     m_albumAdapter->artPathFor = [this](const Album& album) { return artPathFor(album); };
@@ -864,8 +871,10 @@ namespace mpdplayer {
     m_streamPath = loadStreamPathSetting();
     m_streamPathText = m_streamPath;
     m_localStreamPlayback = loadLocalStreamPlaybackSetting();
-    m_worker->configureEndpoint(m_mpdEndpoint.endpoint.host, m_mpdEndpoint.endpoint.port,
-                               m_mpdEndpoint.endpoint.password);
+    m_worker->configureBackend(backendConfigFor(m_mpdEndpoint.endpoint));
+    kLog.info("backend capabilities: playlists={} outputs={} folders={} rescan={} artwork={}",
+              m_backendCapabilities.playlists, m_backendCapabilities.outputs, m_backendCapabilities.folders,
+              m_backendCapabilities.rescan, m_backendCapabilities.artwork);
     kLog.info("MPD endpoint {} ({})", displayMpdEndpoint(m_mpdEndpoint.endpoint),
               m_mpdEndpoint.source == MpdEndpointSource::Environment    ? "environment"
               : m_mpdEndpoint.source == MpdEndpointSource::Gui          ? "saved settings"
@@ -3149,7 +3158,7 @@ namespace mpdplayer {
     m_connMessage = std::format("Testing {}…", displayMpdEndpoint(*candidate));
     m_connMessageIsError = false;
     kLog.info("testing MPD connection at {}", displayMpdEndpoint(*candidate));
-    m_worker->probeEndpoint(candidate->host, candidate->port, candidate->password);
+    m_worker->probeEndpoint(backendConfigFor(*candidate));
     requestRebuild();
   }
 
@@ -3179,7 +3188,7 @@ namespace mpdplayer {
     m_connMessage = std::format("Connecting to {}…", displayMpdEndpoint(*candidate));
     m_connMessageIsError = false;
     kLog.info("connecting to MPD at {} (saved from Settings)", displayMpdEndpoint(*candidate));
-    m_worker->requestReconnect(candidate->host, candidate->port, candidate->password);
+    m_worker->requestReconnect(backendConfigFor(*candidate));
     requestRebuild();
   }
 
@@ -3687,7 +3696,7 @@ namespace mpdplayer {
     m_setupError.clear();
     m_setupAwaitingConnection = true;
     kLog.info("connecting to MPD at {} (saved from setup dialog)", displayMpdEndpoint(endpoint));
-    m_worker->requestReconnect(endpoint.host, endpoint.port, endpoint.password);
+    m_worker->requestReconnect(backendConfigFor(endpoint));
     requestRebuild();
   }
 

@@ -382,6 +382,7 @@ namespace mpdplayer {
     InputDispatcher m_inputDispatcher;
     // Active music backend (MPD today; see src/backend/backend.hpp).
     std::unique_ptr<IMusicBackend> m_worker;
+    BackendCapabilities m_backendCapabilities;
     // Local playback of the server's HTTP stream via mpv (started
     // when a stream output is enabled and MPD is playing).
     std::unique_ptr<LocalStreamPlayer> m_streamPlayer;

@@ -10,6 +10,26 @@
 
 namespace mpdplayer {
 
+  // Backend-agnostic connection/configuration handed to a backend at
+  // startup and on reconnect/probe. `endpoint` is a single connection
+  // string whose meaning is backend-specific (for MPD: `host:port`,
+  // `[ipv6]:port`, or a Unix socket path; empty means the backend
+  // default, localhost:6600 for MPD).
+  struct BackendConfig {
+    std::string endpoint;
+    std::string password;
+  };
+
+  // What a backend can do, so the UI can enable/disable features per
+  // backend instead of assuming every source is a full MPD server.
+  struct BackendCapabilities {
+    bool playlists = false; // stored playlists (list + management)
+    bool outputs = false;   // audio output enumeration/toggling
+    bool folders = false;   // directory browsing
+    bool rescan = false;    // trigger a library rescan
+    bool artwork = true;    // cover artwork fetching
+  };
+
   // One music source + playback backend (MPD today; local files and
   // Subsonic/Jellyfin-style servers are future implementations).
   // The UI/Application side only ever sees WorkerUpdate snapshots
@@ -18,11 +38,10 @@ namespace mpdplayer {
   // implementation. All request* methods are safe to call from the
   // UI thread; results arrive via the update callback.
   //
-  // P0 note: the method set mirrors the original MpdWorker API
-  // verbatim so the extraction is behavior-preserving. Backend
-  // capabilities (playlists/outputs/folders support) and a generic
-  // config struct replace the MPD-flavored configure/reconnect
-  // methods in a later phase.
+  // The method set mirrors the original MpdWorker API (behavior-
+  // preserving extraction), but connection handling is generic:
+  // BackendConfig + capabilities() instead of MPD-flavored
+  // host/port/password parameters.
   class IMusicBackend {
   public:
     using UpdateCallback = std::function<void(WorkerUpdate)>;
@@ -32,13 +51,15 @@ namespace mpdplayer {
     IMusicBackend& operator=(const IMusicBackend&) = delete;
 
     virtual void setUpdateCallback(UpdateCallback callback) = 0;
-    // Endpoint used by the first connection; call before start().
-    // (MPD-flavored for now; see P0 note above.)
-    virtual void configureEndpoint(std::string host, unsigned port, std::string password) = 0;
-    virtual void requestReconnect(std::string host, unsigned port, std::string password) = 0;
-    // Health-check a candidate endpoint on a throwaway connection;
-    // the live session is untouched either way.
-    virtual void probeEndpoint(std::string host, unsigned port, std::string password) = 0;
+    [[nodiscard]] virtual BackendCapabilities capabilities() const = 0;
+    // Configuration used by the first connection; call before start().
+    virtual void configureBackend(BackendConfig config) = 0;
+    // Switch configuration at runtime (disconnect old, connect new,
+    // reload library+playback, post ConnectionResult with outcome).
+    virtual void requestReconnect(BackendConfig config) = 0;
+    // Health-check a candidate configuration on a throwaway
+    // connection; the live session is untouched either way.
+    virtual void probeEndpoint(BackendConfig config) = 0;
     virtual void start() = 0;
     virtual void stop() = 0;
 

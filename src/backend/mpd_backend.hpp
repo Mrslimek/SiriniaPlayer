@@ -15,9 +15,10 @@ namespace mpdplayer {
     ~MpdBackend() override = default;
 
     void setUpdateCallback(UpdateCallback callback) override;
-    void configureEndpoint(std::string host, unsigned port, std::string password) override;
-    void requestReconnect(std::string host, unsigned port, std::string password) override;
-    void probeEndpoint(std::string host, unsigned port, std::string password) override;
+    [[nodiscard]] BackendCapabilities capabilities() const override;
+    void configureBackend(BackendConfig config) override;
+    void requestReconnect(BackendConfig config) override;
+    void probeEndpoint(BackendConfig config) override;
     void start() override;
     void stop() override;
 

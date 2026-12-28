@@ -1,23 +1,51 @@
 #include "backend/mpd_backend.hpp"
 
+#include "backend/mpd/mpd_endpoint.hpp"
+#include "core/log.h"
+
 #include <utility>
 
 namespace mpdplayer {
+
+  namespace {
+
+    constexpr Logger kLog("mpd-backend");
+
+    // BackendConfig -> MPD host/port (password travels separately).
+    // An empty endpoint parses to the localhost:6600 default; an
+    // invalid one falls back to it too (callers validate via probe).
+    std::pair<std::string, unsigned> endpointFor(const BackendConfig& config) {
+      const ConnectionStringParse parsed = parseMpdConnectionString(config.endpoint);
+      if (!parsed.error.empty()) {
+        kLog.warn("invalid MPD endpoint '{}' ({}); using localhost:6600", config.endpoint, parsed.error);
+        return {"localhost", 6600};
+      }
+      return {parsed.endpoint.host, parsed.endpoint.port};
+    }
+
+  } // namespace
 
   void MpdBackend::setUpdateCallback(UpdateCallback callback) {
     m_worker.setUpdateCallback(std::move(callback));
   }
 
-  void MpdBackend::configureEndpoint(std::string host, unsigned port, std::string password) {
-    m_worker.configureEndpoint(std::move(host), port, std::move(password));
+  BackendCapabilities MpdBackend::capabilities() const {
+    return BackendCapabilities{.playlists = true, .outputs = true, .folders = true, .rescan = true, .artwork = true};
   }
 
-  void MpdBackend::requestReconnect(std::string host, unsigned port, std::string password) {
-    m_worker.requestReconnect(std::move(host), port, std::move(password));
+  void MpdBackend::configureBackend(BackendConfig config) {
+    const auto [host, port] = endpointFor(config);
+    m_worker.configureEndpoint(std::move(host), port, std::move(config.password));
   }
 
-  void MpdBackend::probeEndpoint(std::string host, unsigned port, std::string password) {
-    m_worker.probeEndpoint(std::move(host), port, std::move(password));
+  void MpdBackend::requestReconnect(BackendConfig config) {
+    const auto [host, port] = endpointFor(config);
+    m_worker.requestReconnect(std::move(host), port, std::move(config.password));
+  }
+
+  void MpdBackend::probeEndpoint(BackendConfig config) {
+    const auto [host, port] = endpointFor(config);
+    m_worker.probeEndpoint(std::move(host), port, std::move(config.password));
   }
 
   void MpdBackend::start() { m_worker.start(); }
