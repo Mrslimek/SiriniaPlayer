@@ -107,8 +107,11 @@ Done: Settings page with connection status/server/MPD version, library
 rescan with progress state, audio-output enable/disable, configurable
 persisted keybindings, Deezer network toggle. GUI editing of the MPD
 connection (host/port/password/socket) is done too: a first-launch
-setup dialog probes the local machine, persists `mpd.*` settings, and
-reconnects live (precedence: environment > saved > localhost:6600).
+first-launch onboarding wizard (Local folder + tested MPD connection)
+persists `mpd.*`/`local.*`/`sources.*` settings and connects live
+(precedence: environment > saved > localhost:6600); multi-source
+browsing with independent playback source landed with the backends
+refactor (see Features → Music sources).
 
 ## Phase 6. Search — Done
 
@@ -207,7 +210,7 @@ info in track details. HTTP streaming (merged 2026-12-28):
 `httpd`/`shout` outputs are labeled as stream outputs with a
 configurable URL hint (`mpd.streamPort`/`mpd.streamPath`,
 Settings → MPD), and local listening via mpv is opt-in
-(Settings → Playback → "Play stream locally", off by default; mpv
+(Settings → Source → MPD → "Play stream locally", off by default; mpv
 is an optional runtime dependency). Sirinia never toggles server
 outputs automatically. The in-player volume button/popup was
 removed — loudness is delegated to per-app system mixing
