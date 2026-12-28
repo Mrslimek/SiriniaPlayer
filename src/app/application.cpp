@@ -2,7 +2,7 @@
 
 #include "backend/local_backend.hpp"
 #include "backend/mock_backend.hpp"
-#include "backend/mpd_backend.hpp"
+#include "backend/mpd/mpd_backend.hpp"
 #include "system/local_stream_player.hpp"
 
 #include "core/deferred_call.h"
