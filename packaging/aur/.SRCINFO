@@ -1,6 +1,6 @@
 pkgbase = sirinia-git
 	pkgdesc = Wayland MPD music player built on vendored noctalia-ui
-	pkgver = 0.0.3.r85.2719cfb
+	pkgver = 0.0.4.r91.9c61484
 	pkgrel = 1
 	url = https://github.com/Mrslimek/SiriniaPlayer
 	arch = x86_64
