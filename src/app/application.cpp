@@ -3278,6 +3278,10 @@ namespace mpdplayer {
     }
     // After the new backend is running: applySearchFilters can reach
     // requestMillerListing (Miller view), which needs a live worker.
+    // rebuildVisibleAlbums first: m_visibleAlbums holds pointers into
+    // m_library.albums, which we cleared above — leaving them stale
+    // would let the Albums grid bind freed Album objects.
+    rebuildVisibleAlbums();
     applySearchFilters();
     requestRebuild();
   }
