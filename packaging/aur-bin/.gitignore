@@ -2,3 +2,4 @@ src/
 pkg/
 *.pkg.tar.*
 SiriniaPlayer/
+*.tar.xz
