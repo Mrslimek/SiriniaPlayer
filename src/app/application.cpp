@@ -3521,9 +3521,9 @@ namespace mpdplayer {
   const char* Application::sourceGlyph(BackendKind kind) const {
     switch (kind) {
     case BackendKind::Local:
-      return "folder";
+      return "database";
     case BackendKind::Mock:
-      return "music";
+      return "ghost";
     case BackendKind::Mpd:
       return "server";
     }
@@ -3565,18 +3565,101 @@ namespace mpdplayer {
   }
 
   void Application::showSourceMenu(Node* anchor, float offsetX, float offsetY) {
-    std::vector<EntityMenuItem> items;
-    for (const BackendKind kind : configuredSources()) {
-      const bool active = kind == m_browseKind;
-      items.push_back({(active ? "✓ " : "") + sourceName(kind), sourceGlyph(kind), false, true,
-                       [this, kind] { switchBrowseSource(kind); }});
+    // Horizontal glyph-only strip (no labels; names are in tooltips),
+    // opening to the right of the rail-top selector button. Reuses the
+    // entity-menu overlay/member machinery so Esc, outside-click and
+    // scene rebuilds dismiss it exactly like other menus.
+    if (anchor == nullptr || m_sceneRoot == nullptr || m_renderer == nullptr) {
+      return;
     }
-    items.push_back({"Manage sources…", "settings", false, true,
-                     [this] {
-                       m_settingsSection = 0;
-                       openSettingsDialog();
-                     }});
-    showEntityMenu(anchor, offsetX, offsetY, std::move(items));
+    hideEntityMenu();
+    const float sceneW = m_sceneRoot->width();
+    const float sceneH = m_sceneRoot->height();
+
+    auto overlay = ui::inputArea({
+        .acceptedButtons = InputArea::buttonMask(BTN_LEFT),
+        .hitShape = InputArea::HitShape::Rect,
+        .width = sceneW,
+        .height = sceneH,
+        .zIndex = 999,
+        .participatesInLayout = false,
+        .onClick = [this](const InputArea::PointerData&) {
+          DeferredCall::callLater([this] { hideEntityMenu(); });
+        },
+        .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
+    });
+    m_menuOverlayNode = static_cast<Node*>(m_sceneRoot->addChild(std::move(overlay)));
+
+    auto strip = ui::row({
+        .align = FlexAlign::Center,
+        .gap = 6.0F,
+        .padding = 6.0F,
+        .fill = colorSpecFromRole(ColorRole::SurfaceContainerHigh),
+        .styleRadius = Style::radiusMd,
+        .border = colorSpecFromRole(ColorRole::OutlineVariant),
+    });
+    strip->setZIndex(1000);
+    const auto addStripButton = [&](BackendKind kind) {
+      const bool active = kind == m_browseKind;
+      // MPD has an official icon in system icon themes (mpd.svg);
+      // fall back to the generic server glyph when the theme has none.
+      const std::string iconPath =
+          kind == BackendKind::Mpd ? std::string(themeIconPath("mpd", 48)) : std::string{};
+      auto props = ui::ButtonProps{
+          .selected = active,
+          .variant = ButtonVariant::Ghost,
+          .tooltip = active ? std::format("{} (current)", sourceName(kind)) : sourceName(kind),
+          .minWidth = 40.0F,
+          .minHeight = 40.0F,
+          .styleRadius = Style::radiusMd,
+          .width = 40.0F,
+          .height = 40.0F,
+          .onClick = [this, kind] {
+            DeferredCall::callLater([this, kind] {
+              hideEntityMenu();
+              switchBrowseSource(kind);
+            });
+          },
+          .configure = [](Button& button) {
+            button.setTabStop(false);
+            button.setClipChildren(true);
+          },
+      };
+      if (iconPath.empty()) {
+        props.glyph = sourceGlyph(kind);
+        props.glyphSize = 20.0F;
+      }
+      Button* raw = static_cast<Button*>(strip->addChild(ui::button(std::move(props))));
+      if (!iconPath.empty()) {
+        // Plain image child, NOT setGlyphImageSource: the latter renders
+        // as a palette-tinted alpha mask (solid silhouette), while the
+        // official icon should keep its colors.
+        auto img = ui::image({.fit = ImageFit::Cover, .participatesInLayout = false});
+        Image* imgRaw = static_cast<Image*>(raw->addChild(std::move(img)));
+        imgRaw->setSourceFile(*m_renderer, iconPath, ImageSourceOptions{.targetSize = 96});
+        imgRaw->setFrameSize(28.0F, 28.0F);
+        imgRaw->setPosition(6.0F, 6.0F);
+      }
+    };
+    for (const BackendKind kind : configuredSources()) {
+      addStripButton(kind);
+    }
+
+    strip->measure(*m_renderer, LayoutConstraints::unconstrained());
+    const float menuW = strip->width();
+    const float menuH = strip->height();
+    m_menuNode = static_cast<Node*>(m_sceneRoot->addChild(std::move(strip)));
+    m_menuNode->layout(*m_renderer);
+
+    float anchorX = 0.0F;
+    float anchorY = 0.0F;
+    Node::mapToScene(anchor, offsetX, offsetY, anchorX, anchorY);
+    const float x = std::clamp(anchorX, 4.0F, std::max(4.0F, sceneW - menuW - 4.0F));
+    const float y = std::clamp(anchorY, 4.0F, std::max(4.0F, sceneH - menuH - 4.0F));
+    m_menuNode->setPosition(x, y);
+
+    m_menuVisible = true;
+    requestLayout();
   }
 
   IMusicBackend* Application::ensureMpdProber() {

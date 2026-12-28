@@ -3296,7 +3296,8 @@ namespace mpdplayer {
         {"music", "Tracks", "Browse all tracks in your library", Page::Tracks},
         {"folder", "Folders", "Browse the music folders on the server", Page::Folders},
         {"playlist", "Playlists", "Browse playlists stored on the server", Page::Playlists},
-        {"settings", "Settings", "Connection, keybindings, network and audio output settings", Page::Settings},
+        // Settings is not a tab: its single button lives at the rail
+        // bottom below Refresh (see below).
     };
     const auto navSelected = [this](Page defPage) {
       // Queue and Now Playing are toggle views over the current
@@ -3355,11 +3356,66 @@ namespace mpdplayer {
           .maxWidth = 160.0F,
           .width = m_sidebarWidth,
       });
-      rail->addChild(ui::glyph({
-          .glyph = "music",
-          .glyphSize = 22.0F,
-          .color = colorSpecFromRole(ColorRole::Primary),
-      }));
+      const auto configured = configuredSources();
+      if (configured.size() > 1) {
+        const std::string sourceTooltip =
+            m_playbackKind == m_browseKind
+                ? std::format("Browsing source: {}. Click to switch source.", sourceName(m_browseKind))
+                : std::format("Browsing source: {} · Playing: {}. Click to switch the browsing source.",
+                              sourceName(m_browseKind), sourceName(m_playbackKind));
+        const std::string mpdIconPath =
+            m_browseKind == BackendKind::Mpd ? std::string(themeIconPath("mpd", 48)) : std::string{};
+        auto sourceButton = ui::button({
+            .out = &m_sourceButton,
+            .glyphSize = 19.0F,
+            .variant = ButtonVariant::Ghost,
+            .tooltip = sourceTooltip,
+            .minWidth = 36.0F,
+            .minHeight = 36.0F,
+            .styleRadius = Style::radiusMd,
+            .onClick = [this] {
+              if (m_sourceButton != nullptr) {
+                showSourceMenu(m_sourceButton, m_sourceButton->width(), 0.0F);
+              }
+            },
+            .configure = [](Button& button) {
+              button.setTabStop(false);
+              button.setClipChildren(true);
+            },
+        });
+        if (mpdIconPath.empty()) {
+          sourceButton->setGlyph(sourceGlyph(m_browseKind));
+        }
+        Button* sourceButtonRaw = static_cast<Button*>(rail->addChild(std::move(sourceButton)));
+        if (!mpdIconPath.empty() && m_renderer != nullptr) {
+          // Plain image child (untinted, keeps the icon's colors);
+          // setGlyphImageSource would render it as a solid tinted mask.
+          auto img = ui::image({.fit = ImageFit::Cover, .participatesInLayout = false});
+          Image* imgRaw = static_cast<Image*>(sourceButtonRaw->addChild(std::move(img)));
+          imgRaw->setSourceFile(*m_renderer, mpdIconPath, ImageSourceOptions{.targetSize = 96});
+          imgRaw->setFrameSize(24.0F, 24.0F);
+          imgRaw->setPosition(6.0F, 6.0F);
+        }
+      } else {
+        // Single configured source: passive indicator of that source
+        // (no button, selector cannot be opened).
+        const BackendKind shownKind = configured.size() == 1 ? configured.front() : m_browseKind;
+        const std::string mpdIconPath =
+            shownKind == BackendKind::Mpd ? std::string(themeIconPath("mpd", 48)) : std::string{};
+        if (!mpdIconPath.empty() && m_renderer != nullptr) {
+          auto img = ui::image({.fit = ImageFit::Cover});
+          Image* imgRaw = static_cast<Image*>(rail->addChild(std::move(img)));
+          imgRaw->setSourceFile(*m_renderer, mpdIconPath, ImageSourceOptions{.targetSize = 96});
+          imgRaw->setFrameSize(24.0F, 24.0F);
+        } else {
+          rail->addChild(ui::glyph({
+              .glyph = sourceGlyph(shownKind),
+              .glyphSize = 22.0F,
+              .color = colorSpecFromRole(ColorRole::Primary),
+          }));
+        }
+      }
+      rail->addChild(ui::box({.height = 10.0F}));
       for (const auto& def : navDefs) {
         if (m_hiddenNavPages.contains(def.page)) {
           continue;
@@ -3413,6 +3469,18 @@ namespace mpdplayer {
               m_worker->requestLoad();
             }
           },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      rail->addChild(ui::button({
+          .glyph = "settings",
+          .glyphSize = 17.0F,
+          .selected = m_settingsDialogOpen,
+          .variant = ButtonVariant::Ghost,
+          .tooltip = "Settings",
+          .minWidth = 36.0F,
+          .minHeight = 36.0F,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this] { goToPage(Page::Settings); },
           .configure = [](Button& button) { button.setTabStop(false); },
       }));
       addSidebarHandle(rail.get(), m_sidebarWidth);
@@ -3738,31 +3806,6 @@ namespace mpdplayer {
       }));
       return row;
     };
-
-    if (configuredSources().size() > 1) {
-      const std::string sourceTooltip =
-          m_playbackKind == m_browseKind
-              ? std::format("Browsing source: {}. Click to switch source.", sourceName(m_browseKind))
-              : std::format("Browsing source: {} · Playing: {}. Click to switch the browsing source.",
-                            sourceName(m_browseKind), sourceName(m_playbackKind));
-      auto sourceRow = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End});
-      sourceRow->addChild(ui::button({
-          .out = &m_sourceButton,
-          .text = sourceName(m_browseKind),
-          .glyph = sourceGlyph(m_browseKind),
-          .variant = ButtonVariant::Ghost,
-          .tooltip = sourceTooltip,
-          .minHeight = Style::controlHeightSm,
-          .styleRadius = Style::radiusMd,
-          .onClick = [this] {
-            if (m_sourceButton != nullptr) {
-              showSourceMenu(m_sourceButton, m_sourceButton->width(), m_sourceButton->height());
-            }
-          },
-          .configure = [](Button& button) { button.setTabStop(false); },
-      }));
-      content->addChild(std::move(sourceRow));
-    }
 
     switch (m_page) {
     case Page::Albums: {
@@ -6518,7 +6561,7 @@ namespace mpdplayer {
       // Debug aid (MPDPLAYER_TEST_SOURCE_MENU): open the source menu
       // once after the first scene build for screenshot verification.
       m_testSourceMenu = false;
-      showSourceMenu(m_sourceButton, m_sourceButton->width(), m_sourceButton->height());
+      showSourceMenu(m_sourceButton, m_sourceButton->width(), 0.0F);
     }
     if (m_testOutputsPopup && m_outputsButton != nullptr && !m_outputsPopupVisible) {
       // Debug aid (MPDPLAYER_TEST_OUTPUTS_POPUP): open once after the
