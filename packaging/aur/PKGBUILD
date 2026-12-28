@@ -39,6 +39,7 @@ makedepends=(
 )
 optdepends=(
   'mpd: the MPD server Sirinia controls'
+  'mpv: local HTTP stream playback (optional)'
 )
 provides=('sirinia')
 conflicts=('sirinia')

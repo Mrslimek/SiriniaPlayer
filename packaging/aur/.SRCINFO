@@ -32,6 +32,7 @@ pkgbase = sirinia-git
 	depends = pango
 	depends = wayland
 	optdepends = mpd: the MPD server Sirinia controls
+	optdepends = mpv: local HTTP stream playback (optional)
 	provides = sirinia
 	conflicts = sirinia
 	source = git+https://github.com/Mrslimek/SiriniaPlayer.git
