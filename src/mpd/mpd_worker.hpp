@@ -36,6 +36,10 @@ namespace mpdplayer {
     // old server, connects the new one, reloads library+playback, and
     // posts a ConnectionResult update with the outcome.
     void requestReconnect(std::string host, unsigned port, std::string password);
+    // Health-check a candidate endpoint on a throwaway connection
+    // (connect + password + status): the live session, endpoint and
+    // mock state are untouched either way. Posts ConnectionProbeResult.
+    void probeEndpoint(std::string host, unsigned port, std::string password);
     void start();
     void stop();
 
@@ -145,6 +149,7 @@ namespace mpdplayer {
       LoadFolder,
       PlayFolder,
       Reconnect,
+      ProbeEndpoint,
     };
 
     struct Job {

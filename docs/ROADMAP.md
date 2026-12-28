@@ -203,7 +203,11 @@ controls beyond MPRIS, optional tray.
 
 Done: volume (hover popup), audio-output management (Settings toggles
 plus a click-toggle devices popup in the playback bar), format/duration
-info in track details.
+info in track details. HTTP streaming: `httpd`/`shout` outputs are
+labeled as stream outputs with a configurable URL hint
+(`mpd.streamPort`/`mpd.streamPath`, Settings → MPD), the server-side
+`mpd.conf` setup is documented in the README, and stream URLs can be
+added/played from the Queue page.
 
 Planned: filtering options beyond search (header sort menus on the
 browsing pages are done). Removed as out of

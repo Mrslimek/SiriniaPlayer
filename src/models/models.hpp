@@ -118,6 +118,15 @@ namespace mpdplayer {
     std::vector<Track> queue;
   };
 
+  // UI repeat mode derived from a server snapshot: 0 = off,
+  // 1 = repeat queue, 2 = repeat current track, 3 = stop after the
+  // current track. MPD combines the orthogonal `repeat` flag with the
+  // `single` state (0 off, 1 on, 2 oneshot): single on/oneshot makes
+  // playback stop after the song unless repeat is also on, in which
+  // case the song repeats (oneshot then never expires). Other clients
+  // can leave any combination behind, so both flags decide the mode.
+  [[nodiscard]] int repeatModeOf(const PlaybackSnapshot& playback);
+
   struct LibrarySnapshot {
     bool connected = false;
     bool mock = false;
@@ -138,6 +147,7 @@ namespace mpdplayer {
       FolderListingUpdate,
       OutputsUpdate,
       ConnectionResult,
+      ConnectionProbeResult,
     };
     Kind kind = Kind::Playback;
     LibrarySnapshot library;
@@ -153,10 +163,13 @@ namespace mpdplayer {
     std::vector<AudioOutputInfo> outputs;
     bool outputsOk = true;
     // ConnectionResult: outcome of a Reconnect job (setup dialog).
+    // ConnectionProbeResult: outcome of a ProbeEndpoint job (Settings
+    // health check); the live connection is untouched either way.
     bool connectionOk = false;
     std::string connectionError;
     std::string connectionHost;
     unsigned connectionPort = 0;
+    std::string connectionVersion;
     // PlaylistMetadata: targeted stored-playlist list (names,
     // Last-Modified, counts). playlistEvent is true when the update
     // was triggered by an MPD idle stored_playlist event (contents

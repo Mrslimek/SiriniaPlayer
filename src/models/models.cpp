@@ -69,6 +69,13 @@ namespace mpdplayer {
     return std::format("{}:{:02}", minutes, secs);
   }
 
+  int repeatModeOf(const PlaybackSnapshot& playback) {
+    if (playback.single == 1 || playback.single == 2) {
+      return playback.repeat ? 2 : 3;
+    }
+    return playback.repeat ? 1 : 0;
+  }
+
   std::string artCacheFileName(const std::string& key) {
     std::uint64_t hash = 1469598103934665603ULL;
     for (unsigned char c : key) {

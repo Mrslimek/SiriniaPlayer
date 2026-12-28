@@ -1,5 +1,7 @@
 #include "app/application.hpp"
 
+#include "system/local_stream_player.hpp"
+
 #include "cursor-shape-v1-client-protocol.h"
 #include "core/deferred_call.h"
 #include "render/core/renderer.h"
@@ -43,18 +45,6 @@ namespace mpdplayer {
         out += part;
       }
       return out;
-    }
-
-    // UI repeat mode: 0 = off, 1 = repeat queue, 2 = repeat current
-    // track, 3 = stop after the current track (single oneshot).
-    int repeatModeOf(const PlaybackSnapshot& playback) {
-      if (playback.single == 2) {
-        return 3;
-      }
-      if (playback.single == 1) {
-        return 2;
-      }
-      return playback.repeat ? 1 : 0;
     }
 
     std::string escapeMarkup(std::string_view text) {
@@ -3167,7 +3157,6 @@ namespace mpdplayer {
     // The tooltip popup lives in the outgoing scene; drop it (hover
     // state is reset by setSceneRoot below and re-arms on next motion).
     dismissTooltipPopup();
-    hideVolumePopup();
     hideOutputsPopup();
     hideEntityMenu();
     // Detach the persistent playback bar from the outgoing scene so
@@ -3192,7 +3181,6 @@ namespace mpdplayer {
       m_repeatButton = nullptr;
       m_consumeButton = nullptr;
       m_queueButton = nullptr;
-      m_volumeButton = nullptr;
       m_outputsButton = nullptr;
       m_progressBar = nullptr;
       m_nowArtwork = nullptr;
@@ -4808,23 +4796,8 @@ namespace mpdplayer {
             .onClick = [this] { m_worker.setConsume(m_playback.consume == 0); },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
-        // Volume slider lives in a hover popup above this button (see
-        // showVolumePopup), so the bar itself carries only the speaker.
-        rightZone->addChild(ui::button({
-            .out = &m_volumeButton,
-            .glyph = "volume",
-            .glyphSize = 18.0F,
-            .variant = ButtonVariant::Ghost,
-            .tooltip = "Volume — hover to adjust the playback volume",
-            .minWidth = 36.0F,
-            .minHeight = 36.0F,
-            .onEnter = [this] {
-              m_volumePopupHidePending = false;
-              m_volumePopupShowPending = true;
-            },
-            .onLeave = [this] { scheduleVolumePopupHide(); },
-            .configure = [](Button& button) { button.setTabStop(false); },
-        }));
+        // No volume button: loudness is controlled per-app in the
+        // system mixer (PipeWire), not duplicated in the player.
         // Audio outputs ("devices"): click-toggle popup above the bar
         // with independent per-output switches (see showOutputsPopup).
         rightZone->addChild(ui::button({
@@ -4976,11 +4949,11 @@ namespace mpdplayer {
       const bool mock = m_playback.mock || m_library.mock;
       std::string statusText;
       if (connected) {
-        statusText = m_playback.serverPort > 0
-            ? std::format("Connected to {}:{}", m_playback.serverHost, m_playback.serverPort)
-            : "Connected";
+        // The address itself is on the Server row below; keep this
+        // short so long host:port values never overflow the card.
+        statusText = "Connected";
       } else if (mock) {
-        statusText = "Mock library (no MPD server)";
+        statusText = "Mock library";
       } else if (!m_playback.error.empty()) {
         statusText = m_playback.error;
       } else if (!m_library.error.empty()) {
@@ -5006,6 +4979,8 @@ namespace mpdplayer {
       m_settingsHeadings.clear();
       m_settingsNavButtons.clear();
       m_settingsSearchInput = nullptr;
+      m_streamPortInput = nullptr;
+      m_streamPathInput = nullptr;
       m_settingsNoResults = nullptr;
       m_settingsBodyScroll = nullptr;
 
@@ -5194,12 +5169,18 @@ namespace mpdplayer {
         parent->addChild(std::move(label));
       };
       const auto valueControl = [&](const std::string& text) {
+        // maxWidth + ellipsize keep long values (addresses, URLs,
+        // errors) inside the 180px end column instead of overflowing
+        // past the card edge.
         return endControl(ui::label({
             .text = text,
             .fontSize = Style::fontSizeBody,
             .fontWeight = FontWeight::Medium,
             .color = colorSpecFromRole(ColorRole::OnSurface),
+            .maxWidth = 180.0F,
             .maxLines = 1,
+            .textAlign = TextAlign::End,
+            .ellipsize = TextEllipsize::End,
         }));
       };
       const auto toggleControl = [&](bool checked, const std::function<void(bool)>& onChange) {
@@ -5219,17 +5200,184 @@ namespace mpdplayer {
                 : "Default (localhost:6600) — not configured yet.";
         settingsRow(cardBody, "Status", connected ? "MPD server connection." : "", valueControl(statusText));
         settingsRow(cardBody, "Server", endpointSource, valueControl(shownServer));
-        settingsRow(cardBody, "Connection", "Host, port, password or Unix socket.",
-                    endControl(ui::button({
-                        .text = "Change connection…",
-                        .glyph = "server",
-                        .variant = ButtonVariant::Primary,
-                        .tooltip = "Open the connection setup dialog",
-                        .minHeight = Style::controlHeightSm,
-                        .styleRadius = Style::radiusMd,
-                        .onClick = [this] { openSetupDialog(false); },
-                        .configure = [](Button& button) { button.setTabStop(false); },
+        {
+          // Inline connection editor: one connection-string field
+          // (host:port or socket path) + password, with separate
+          // Test (non-destructive probe) and Apply (save + reconnect,
+          // enabled only for the exact values that just passed).
+          const bool testedNow = connectionCandidateTested();
+          const bool probeBusy = m_connProbeAwaiting || m_connApplyAwaiting;
+          std::string messageText;
+          bool messageIsError = false;
+          if (probeBusy || testedNow) {
+            messageText = m_connMessage;
+            messageIsError = m_connMessageIsError;
+          } else if (m_connTestedValid) {
+            messageText = "Connection changed — test again before applying.";
+          } else if (!m_connMessage.empty()) {
+            messageText = m_connMessage;
+            messageIsError = m_connMessageIsError;
+          }
+          auto block = ui::column({.align = FlexAlign::Stretch, .gap = Style::spaceXs, .paddingV = 2.0F});
+          Flex* blockRaw = static_cast<Flex*>(block.get());
+          block->addChild(ui::label({
+              .text = "Connection",
+              .fontSize = Style::fontSizeBody,
+              .fontWeight = FontWeight::SemiBold,
+              .color = colorSpecFromRole(ColorRole::OnSurface),
+              .maxLines = 1,
+          }));
+          block->addChild(ui::label({
+              .text = "One connection string: host:port, or a Unix socket path "
+                      "(empty = localhost:6600). Test it first, then Apply to switch.",
+              .fontSize = Style::fontSizeCaption,
+              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              .maxLines = 2,
+          }));
+          auto connectionRow = ui::row({.align = FlexAlign::Center, .gap = 8.0F});
+          connectionRow->addChild(ui::input({
+              .out = &m_connInput,
+              .value = m_connText,
+              .placeholder = "localhost:6600 — or /run/user/1000/mpd/socket",
+              .height = Style::controlHeight,
+              .flexGrow = 1.0F,
+              .onChange = [this](const std::string& text) { m_connText = text; },
+              .onSubmit = [this](const std::string& text) {
+                m_connText = text;
+                testConnectionCandidate();
+              },
+          }));
+          block->addChild(std::move(connectionRow));
+          auto passwordRow = ui::row({.align = FlexAlign::Center, .gap = 8.0F});
+          passwordRow->addChild(ui::input({
+              .out = &m_connPasswordInput,
+              .value = m_connPassword,
+              .placeholder = "Password (optional)",
+              .passwordMode = true,
+              .height = Style::controlHeight,
+              .flexGrow = 1.0F,
+              .onChange = [this](const std::string& text) { m_connPassword = text; },
+              .onSubmit = [this](const std::string& text) {
+                m_connPassword = text;
+                testConnectionCandidate();
+              },
+          }));
+          passwordRow->addChild(ui::button({
+              .text = m_connProbeAwaiting ? "Testing…" : "Test connection",
+              .glyph = "server",
+              .enabled = !probeBusy,
+              .tooltip = "Probe this address with a temporary connection — "
+                         "changes nothing yet",
+              .minHeight = Style::controlHeight,
+              .styleRadius = Style::radiusMd,
+              .onClick = [this] { testConnectionCandidate(); },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          passwordRow->addChild(ui::button({
+              .text = m_connApplyAwaiting ? "Connecting…" : "Apply",
+              .glyph = "check",
+              .enabled = testedNow && !probeBusy,
+              .variant = ButtonVariant::Primary,
+              .tooltip = testedNow ? "Save this connection and connect now"
+                                   : "Enabled after a successful test of the current values",
+              .minHeight = Style::controlHeight,
+              .styleRadius = Style::radiusMd,
+              .onClick = [this] { applyConnectionCandidate(); },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          block->addChild(std::move(passwordRow));
+          if (!messageText.empty()) {
+            block->addChild(ui::label({
+                .text = messageText,
+                .fontSize = Style::fontSizeCaption,
+                .fontWeight = FontWeight::Medium,
+                .color = colorSpecFromRole(messageIsError ? ColorRole::Error : ColorRole::Primary),
+                .maxLines = 2,
+            }));
+          }
+          if (m_mpdEndpoint.source == MpdEndpointSource::Environment) {
+            block->addChild(ui::label({
+                .text = "Note: MPD_HOST / MPD_PORT are set in your environment and override the "
+                        "saved value until they are unset.",
+                .fontSize = Style::fontSizeCaption,
+                .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                .maxLines = 2,
+            }));
+          }
+          registerSettingsRow(blockRaw, currentCard, currentPage,
+                              "MPD Connection host port password socket test apply connect");
+          cardBody->addChild(std::move(block));
+        }
+        settingsRow(cardBody, "Stream port",
+                    "Port of the server's httpd/shout output in its mpd.conf "
+                    "(mpd.streamPort). Press Enter to save.",
+                    endControl(ui::input({
+                        .out = &m_streamPortInput,
+                        .value = m_streamPortText,
+                        .placeholder = "8000",
+                        .width = 170.0F,
+                        .height = Style::controlHeight,
+                        .onChange = [this](const std::string& text) { m_streamPortText = text; },
+                        .onSubmit = [this](const std::string& text) { commitStreamPort(text); },
+                        .submitOnFocusLoss = true,
                     })));
+        settingsRow(cardBody, "Stream path",
+                    "Client-side path appended to the stream URL hint "
+                    "(mpd.streamPath). Press Enter to save.",
+                    endControl(ui::input({
+                        .out = &m_streamPathInput,
+                        .value = m_streamPathText,
+                        .placeholder = "mpd.flac",
+                        .width = 170.0F,
+                        .height = Style::controlHeight,
+                        .onChange = [this](const std::string& text) { m_streamPathText = text; },
+                        .onSubmit = [this](const std::string& text) { commitStreamPath(text); },
+                        .submitOnFocusLoss = true,
+                    })));
+        {
+          const bool hasStreamOutput =
+              std::ranges::any_of(m_audioOutputs, [](const AudioOutputInfo& output) {
+                return isStreamOutputPlugin(output.plugin);
+              });
+          const auto streamUrl = streamUrlHint(effectiveEndpoint, m_streamPort, m_streamPath);
+          const std::string streamUrlText =
+              streamUrl.has_value() ? *streamUrl
+                                    : hasStreamOutput ? "— (socket endpoint)"
+                                                      : "No stream output on the server";
+          settingsRow(cardBody, "HTTP stream URL",
+                      "Built from the endpoint host plus the stream port/path above. "
+                      "The server's mpd.conf decides the real listener — this is a hint, not discovery.",
+                      // Wider than the usual 180px value column (URLs
+                      // are long), still capped + ellipsized so it can
+                      // never overflow the card.
+                      ui::label({
+                          .text = streamUrlText,
+                          .fontSize = Style::fontSizeBody,
+                          .fontWeight = FontWeight::Medium,
+                          .color = colorSpecFromRole(ColorRole::OnSurface),
+                          .maxWidth = 300.0F,
+                          .maxLines = 1,
+                          .textAlign = TextAlign::End,
+                          .ellipsize = TextEllipsize::End,
+                      }));
+        }
+        {
+          // Health check for the streaming side: the external player
+          // that makes local HTTP-stream listening work at all.
+          const std::string mpvPath = mpvExecutablePath();
+          const bool mpvUnavailable = m_streamPlayer != nullptr && m_streamPlayer->unavailable();
+          const std::string mpvText = mpvUnavailable        ? "Unavailable (failed to start)"
+                                      : mpvPath.empty()     ? "Not installed"
+                                      : std::format("Installed — {}", mpvPath);
+          settingsRow(cardBody, "Local player (mpv)",
+                      "External player used to hear the HTTP stream on this machine "
+                      "(Settings → Playback → Play stream locally). Optional — Sirinia "
+                      "runs fully without it.",
+                      valueControl(mpvText));
+        }
+        if (!m_streamSettingsError.empty()) {
+          settingsCaption(cardBody, m_streamSettingsError.c_str());
+        }
         settingsRow(cardBody, "MPD version", "", valueControl(versionText));
       }
       {
@@ -5239,7 +5387,7 @@ namespace mpdplayer {
                                                                 : "No database update run this session.";
         settingsRow(cardBody, "Database update", updateText,
                     endControl(ui::button({
-                        .text = "Rescan music library",
+                        .text = "Rescan library",
                         .glyph = "refresh",
                         .enabled = m_databaseUpdateState != DatabaseUpdateState::Running && (connected || mock),
                         .variant = ButtonVariant::Primary,
@@ -5262,12 +5410,24 @@ namespace mpdplayer {
           settingsRow(cardBody, "Audio outputs", "No audio outputs reported by the server.", valueControl(""));
         } else {
           for (const auto& output : m_audioOutputs) {
-            settingsRow(cardBody, output.name.c_str(), output.plugin.c_str(),
+            const std::string caption = outputPluginCaption(output.plugin);
+            settingsRow(cardBody, output.name.c_str(), caption.c_str(),
                         toggleControl(output.enabled, [this, id = output.id](bool value) {
                           m_worker.setOutputEnabled(id, value);
                         }));
           }
         }
+        settingsRow(cardBody, "Play stream locally",
+                    (mpvExecutablePath().empty()
+                         ? "Play the server's HTTP stream (httpd output) on this machine via mpv. "
+                           "Needs a stream output enabled on the server (devices popup above) — "
+                           "Sirinia never toggles server outputs automatically. "
+                           "Note: mpv is not installed on this machine, so this cannot play yet."
+                         : "Play the server's HTTP stream (httpd output) on this machine via mpv. "
+                           "Needs a stream output enabled on the server (devices popup above) — "
+                           "Sirinia never toggles server outputs automatically."),
+                    toggleControl(m_localStreamPlayback,
+                                  [this](bool value) { setLocalStreamPlaybackEnabled(value); }));
       }
 
       section("Keybindings", "keyboard");
@@ -5893,114 +6053,6 @@ namespace mpdplayer {
     }
   }
 
-  void Application::showVolumePopup() {
-    if (m_volumePopupVisible || m_volumeButton == nullptr || m_sceneRoot == nullptr || m_renderer == nullptr) {
-      return;
-    }
-    hideVolumePopup();
-
-    auto slider = ui::slider({
-        .out = &m_volumePopupSlider,
-        .minValue = 0.0,
-        .maxValue = 100.0,
-        .step = 1.0,
-        .value = m_playback.volume >= 0 ? static_cast<double>(m_playback.volume) : 50.0,
-        .trackHeight = 4.0F,
-        .thumbSize = 14.0F,
-        .controlHeight = 28.0F,
-        .width = 110.0F,
-        .tooltip = "Volume — drag to set the playback volume",
-        .onDragEnd = [this] {
-          if (m_volumePopupSlider != nullptr) {
-            m_worker.setVolume(static_cast<int>(std::lround(m_volumePopupSlider->value())));
-          }
-        },
-    });
-    auto row = ui::row({
-        .align = FlexAlign::Center,
-        .gap = 8.0F,
-        .paddingV = 8.0F,
-        .paddingH = 10.0F,
-        .fill = colorSpecFromRole(ColorRole::SurfaceContainerHigh),
-        .styleRadius = Style::radiusMd,
-        .border = colorSpecFromRole(ColorRole::OutlineVariant),
-    });
-    row->addChild(std::move(slider));
-    row->measure(*m_renderer, LayoutConstraints::unconstrained());
-    const float popupW = row->width();
-    const float popupH = row->height();
-
-    auto area = ui::inputArea({
-        .acceptedButtons = 0,
-        .hitShape = InputArea::HitShape::Rect,
-        .width = popupW,
-        .height = popupH,
-        .zIndex = 1000,
-        .participatesInLayout = false,
-        .onEnter = [this](const InputArea::PointerData&) { m_volumePopupHidePending = false; },
-        .onLeave = [this]() { scheduleVolumePopupHide(); },
-        .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
-    });
-    area->addChild(std::move(row));
-    m_volumePopupNode = static_cast<Node*>(m_sceneRoot->addChild(std::move(area)));
-    m_volumePopupNode->layout(*m_renderer);
-
-    float anchorX = 0.0F;
-    float anchorY = 0.0F;
-    Node::mapToScene(m_volumeButton, 0.0F, 0.0F, anchorX, anchorY);
-    const float sceneW = m_sceneRoot->width();
-    const float x = std::clamp(anchorX + m_volumeButton->width() * 0.5F - popupW * 0.5F, 4.0F,
-                               std::max(4.0F, sceneW - popupW - 4.0F));
-    float y = anchorY - popupH - 8.0F;
-    if (y < 4.0F) {
-      y = anchorY + m_volumeButton->height() + 8.0F;
-    }
-    m_volumePopupNode->setPosition(x, y);
-
-    m_volumePopupVisible = true;
-    requestLayout();
-  }
-
-  void Application::hideVolumePopup() {
-    m_volumePopupShowPending = false;
-    m_volumePopupHidePending = false;
-    m_volumePopupVisible = false;
-    if (m_volumePopupNode != nullptr && m_volumePopupNode->parent() != nullptr) {
-      m_volumePopupWidget = m_volumePopupNode->parent()->removeChild(m_volumePopupNode);
-    }
-    m_volumePopupWidget.reset();
-    m_volumePopupNode = nullptr;
-    m_volumePopupSlider = nullptr;
-  }
-
-  void Application::scheduleVolumePopupHide() {
-    if (m_volumePopupVisible && !m_volumePopupHidePending) {
-      m_volumePopupHidePending = true;
-      m_volumePopupHideDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-    }
-  }
-
-  void Application::refreshVolumePopup() {
-    if (!m_volumePopupVisible) {
-      return;
-    }
-    const bool dragging = m_volumePopupSlider != nullptr && m_volumePopupSlider->dragging();
-    InputArea* const hovered = m_inputDispatcher.hoveredArea();
-    const bool inside = dragging ||
-        (hovered != nullptr &&
-         ((m_volumeButton != nullptr && hovered == m_volumeButton->inputArea()) ||
-          hovered == static_cast<InputArea*>(m_volumePopupNode) ||
-          (m_volumePopupSlider != nullptr && hovered == m_volumePopupSlider->inputArea())));
-    if (inside) {
-      m_volumePopupHidePending = false;
-    } else {
-      scheduleVolumePopupHide();
-    }
-    if (m_volumePopupSlider != nullptr && !dragging && m_playback.volume >= 0) {
-      m_volumePopupSlider->setValue(static_cast<double>(m_playback.volume));
-    }
-  }
-
   void Application::toggleOutputsPopup() {
     if (m_outputsPopupVisible) {
       hideOutputsPopup();
@@ -6014,7 +6066,6 @@ namespace mpdplayer {
       return;
     }
     hideOutputsPopup();
-    hideVolumePopup();
 
     const float sceneW = m_sceneRoot->width();
     const float sceneH = m_sceneRoot->height();
@@ -6094,12 +6145,23 @@ namespace mpdplayer {
             .maxLines = 1,
         }));
         if (!output.plugin.empty()) {
+          const bool streamOutput = isStreamOutputPlugin(output.plugin);
           texts->addChild(ui::label({
-              .text = output.plugin,
+              .text = outputPluginCaption(output.plugin),
               .fontSize = Style::fontSizeCaption,
-              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              .color = colorSpecFromRole(streamOutput ? ColorRole::Primary : ColorRole::OnSurfaceVariant),
               .maxLines = 1,
           }));
+          if (streamOutput) {
+            if (const auto streamUrl = streamUrlHint(m_mpdEndpoint.endpoint, m_streamPort, m_streamPath)) {
+              texts->addChild(ui::label({
+                  .text = *streamUrl,
+                  .fontSize = Style::fontSizeCaption,
+                  .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                  .maxLines = 1,
+              }));
+            }
+          }
         }
         row->addChild(std::move(texts));
         Toggle* toggleRaw = nullptr;
@@ -6498,16 +6560,6 @@ namespace mpdplayer {
     }
     if (m_queueButton != nullptr) {
       m_queueButton->setSelected(m_page == Page::Queue);
-    }
-    if (m_volumeButton != nullptr) {
-      m_volumeButton->setEnabled(m_playback.volume >= 0);
-      // NB: in this Tabler version "volume-3" is speaker+✕ (upstream
-      // aliases volume-x -> volume-3), "volume-2" is one arc and
-      // "volume" is two arcs — loudness order is volume > volume-2.
-      // volume < 0 means no mixer reported (-1): unknown, not muted.
-      m_volumeButton->setGlyph(m_playback.volume == 0   ? "volume-off"
-                              : m_playback.volume < 50 ? "volume-2"
-                                                       : "volume");
     }
     if (m_outputsButton != nullptr) {
       m_outputsButton->setSelected(m_outputsPopupVisible);

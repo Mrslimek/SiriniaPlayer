@@ -1,5 +1,7 @@
 #include "app/application.hpp"
 
+#include "system/local_stream_player.hpp"
+
 #include "core/deferred_call.h"
 #include "core/input/key_modifiers.h"
 #include "core/log.h"
@@ -144,6 +146,33 @@ namespace mpdplayer {
     }
 
     void saveArtistImagesEnabled(bool enabled) { setSetting("artistImages", enabled ? "1" : "0"); }
+
+    // Outbound stream URL hint settings (Phase C): defaults mirror the
+    // documented mpd.conf httpd example (port 8000, path mpd.flac).
+    unsigned loadStreamPortSetting() {
+      const auto value = getSetting("mpd.streamPort");
+      return value.has_value() ? parseMpdPort(*value).value_or(8000) : 8000;
+    }
+
+    std::string loadStreamPathSetting() {
+      const auto value = getSetting("mpd.streamPath");
+      if (!value.has_value()) {
+        return "mpd.flac";
+      }
+      std::string path = trimField(*value);
+      while (!path.empty() && path.front() == '/') {
+        path.erase(path.begin());
+      }
+      return path.empty() ? "mpd.flac" : path;
+    }
+
+    bool loadLocalStreamPlaybackSetting() {
+      // Opt-in: local stream listening is OFF unless explicitly saved
+      // on, so connecting to a server with a stream output enabled
+      // never starts sound on this machine uninvited.
+      const auto value = getSetting("stream.localPlayback");
+      return value.has_value() && *value != "0";
+    }
 
     // Stepped grid tile sizes (Luciole zoom ladder idea, adapted to
     // Sirinia tile widths). Index 2 is the historical default.
@@ -499,6 +528,7 @@ namespace mpdplayer {
   }
 
   Application::Application() {
+    m_streamPlayer = std::make_unique<LocalStreamPlayer>();
     m_albumAdapter = std::make_unique<AlbumGridAdapter>();
     m_albumAdapter->artPathFor = [this](const Album& album) { return artPathFor(album); };
     m_albumAdapter->onNeedsArtwork = [this](const Album& album) { requestArtworkFor(album); };
@@ -827,6 +857,11 @@ namespace mpdplayer {
     // saved connection, no env configuration, setup not completed)
     // probe this machine and open the setup dialog over the UI.
     m_mpdEndpoint = resolveMpdEndpointFromSettings();
+    m_streamPort = loadStreamPortSetting();
+    m_streamPortText = std::to_string(m_streamPort);
+    m_streamPath = loadStreamPathSetting();
+    m_streamPathText = m_streamPath;
+    m_localStreamPlayback = loadLocalStreamPlaybackSetting();
     m_worker.configureEndpoint(m_mpdEndpoint.endpoint.host, m_mpdEndpoint.endpoint.port,
                                m_mpdEndpoint.endpoint.password);
     kLog.info("MPD endpoint {} ({})", displayMpdEndpoint(m_mpdEndpoint.endpoint),
@@ -851,6 +886,9 @@ namespace mpdplayer {
     }
     m_worker.start();
     m_worker.requestLoad();
+    // Sync audio outputs at startup so stream-output state (and
+    // local stream playback) is correct without opening Settings.
+    m_worker.loadOutputs();
     m_nextPlaylistSync = std::chrono::steady_clock::now() + kPlaylistSyncInterval;
     initMpris();
     if (m_settingsDialogOpen) {
@@ -956,17 +994,6 @@ namespace mpdplayer {
       if (m_tooltipVisible) {
         refreshTooltip();
       }
-      if (m_volumePopupShowPending) {
-        m_volumePopupShowPending = false;
-        showVolumePopup();
-      }
-      if (m_volumePopupHidePending && now >= m_volumePopupHideDeadline) {
-        hideVolumePopup();
-      }
-      if (m_volumePopupVisible) {
-        refreshVolumePopup();
-      }
-
       while (wl_display_prepare_read(m_wayland.display()) != 0) {
         if (dispatchPending() < 0) {
           m_shutdown = true;
@@ -1004,6 +1031,10 @@ namespace mpdplayer {
       }
       const std::size_t asyncStart = fds.size();
       m_asyncTextures.addPollFds(fds);
+      const std::size_t streamStart = fds.size();
+      if (m_streamPlayer != nullptr) {
+        m_streamPlayer->addPollFds(fds);
+      }
       const std::size_t clipboardStart = fds.size();
       if (m_clipboard != nullptr) {
         m_clipboard->addPollFds(fds);
@@ -1066,6 +1097,16 @@ namespace mpdplayer {
       if (asyncReady) {
         m_asyncTextures.dispatch(fds, asyncStart);
       }
+      bool streamReady = false;
+      for (std::size_t i = streamStart; i < fds.size(); ++i) {
+        if (fds[i].revents != 0) {
+          streamReady = true;
+          break;
+        }
+      }
+      if (streamReady && m_streamPlayer != nullptr) {
+        m_streamPlayer->dispatchReady(fds, streamStart);
+      }
       bool clipboardReady = false;
       for (std::size_t i = clipboardStart; i < fds.size(); ++i) {
         if (fds[i].revents != 0) {
@@ -1075,6 +1116,9 @@ namespace mpdplayer {
       }
       if (clipboardReady && m_clipboard != nullptr) {
         m_clipboard->dispatchReady(fds, clipboardStart);
+      }
+      if (m_streamPlayer != nullptr) {
+        m_streamPlayer->tick();
       }
 
       Surface::drainPendingFrameWork();
@@ -1303,9 +1347,11 @@ namespace mpdplayer {
         m_setupAwaitingConnection = false;
         if (update.connectionOk) {
           // Connected: close the setup dialog; the Library/Playback
-          // updates that follow populate the UI.
+          // updates that follow populate the UI. Refresh outputs too
+          // (new server may expose different stream outputs).
           m_setupDialogOpen = false;
           m_setupError.clear();
+          m_worker.loadOutputs();
         } else {
           m_setupError = std::format("Could not connect to {} — {}. Check the address (and the password) and that "
                                      "MPD is running there, then try again.",
@@ -1317,6 +1363,59 @@ namespace mpdplayer {
         if (m_surface != nullptr) {
           m_surface->requestLayout();
         }
+      } else if (m_connApplyAwaiting) {
+        // Settings → Apply: the reconnect outcome for the inline
+        // connection editor. The candidate was verified by the probe
+        // moments ago, so failure here means it died in between.
+        m_connApplyAwaiting = false;
+        if (update.connectionOk) {
+          m_connMessage = std::format("Connected to {}.",
+                                      displayMpdEndpoint(update.connectionHost, update.connectionPort));
+          m_connMessageIsError = false;
+          m_worker.loadOutputs();
+        } else {
+          m_connTestedValid = false;
+          m_connMessage =
+              std::format("Could not connect to {} — {}. Check the address (and the password) and that "
+                          "MPD is running there, then test again.",
+                          displayMpdEndpoint(update.connectionHost, update.connectionPort),
+                          update.connectionError.empty() ? std::string("no answer from the server")
+                                                         : update.connectionError);
+          m_connMessageIsError = true;
+        }
+        m_rebuildRequested = true;
+        if (m_surface != nullptr) {
+          m_surface->requestLayout();
+        }
+      }
+      break;
+    }
+    case WorkerUpdate::Kind::ConnectionProbeResult: {
+      if (!m_connProbeAwaiting) {
+        break;
+      }
+      m_connProbeAwaiting = false;
+      const std::string shown =
+          displayMpdEndpoint(update.connectionHost, update.connectionPort);
+      if (update.connectionOk) {
+        m_connTestedValid = true;
+        m_connTestedEndpoint = m_connPendingEndpoint;
+        m_connMessage = update.connectionVersion.empty()
+            ? std::format("OK — MPD answering at {}.", shown)
+            : std::format("OK — MPD {} answering at {}.", update.connectionVersion, shown);
+        m_connMessageIsError = false;
+      } else {
+        m_connTestedValid = false;
+        m_connMessage = std::format("No answer from {} — {}. Check the address (and the password) and "
+                                    "that MPD is running there.",
+                                    shown,
+                                    update.connectionError.empty() ? std::string("connection failed")
+                                                                   : update.connectionError);
+        m_connMessageIsError = true;
+      }
+      m_rebuildRequested = true;
+      if (m_surface != nullptr) {
+        m_surface->requestLayout();
       }
       break;
     }
@@ -1337,6 +1436,7 @@ namespace mpdplayer {
       const bool songChanged = update.playback.songId != m_playback.songId ||
           update.playback.songPos != m_playback.songPos || update.playback.state != m_playback.state;
       m_playback = std::move(update.playback);
+      updateLocalStreamPlayback();
       syncPlaybackBar();
       refreshStatusLabels();
       if (nowUpdating) {
@@ -1451,6 +1551,7 @@ namespace mpdplayer {
       if (m_outputsPopupVisible) {
         refreshOutputsPopup();
       }
+      updateLocalStreamPlayback();
       break;
     }
     case WorkerUpdate::Kind::PlaylistTracks:
@@ -2953,6 +3054,166 @@ namespace mpdplayer {
     requestRebuild();
   }
 
+  void Application::commitStreamPort(const std::string& text) {
+    const auto parsed = parseMpdPort(text);
+    if (!parsed.has_value()) {
+      m_streamPortText = std::to_string(m_streamPort);
+      m_streamSettingsError = std::format("Stream port must be 1–65535 — reverted to {}.", m_streamPort);
+      requestRebuild();
+      return;
+    }
+    m_streamPort = *parsed;
+    m_streamPortText = std::to_string(m_streamPort);
+    m_streamSettingsError.clear();
+    setSetting("mpd.streamPort", m_streamPortText);
+    requestRebuild();
+  }
+
+  void Application::commitStreamPath(const std::string& text) {
+    std::string path = trimField(text);
+    while (!path.empty() && path.front() == '/') {
+      path.erase(path.begin());
+    }
+    const bool hasWhitespace =
+        std::ranges::any_of(path, [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; });
+    if (path.empty() || hasWhitespace) {
+      m_streamPathText = m_streamPath;
+      m_streamSettingsError = "Stream path must be non-empty and contain no spaces — reverted to '" +
+          m_streamPath + "'.";
+      requestRebuild();
+      return;
+    }
+    m_streamPath = path;
+    m_streamPathText = path;
+    m_streamSettingsError.clear();
+    setSetting("mpd.streamPath", m_streamPath);
+    requestRebuild();
+  }
+
+  std::string Application::mpvExecutablePath() const {
+    return findExecutableOnPath("mpv", envOrEmpty("PATH"));
+  }
+
+  void Application::syncConnectionFields(const MpdEndpoint& endpoint) {
+    m_connText = connectionStringForEndpoint(endpoint);
+    m_connPassword = endpoint.password;
+    m_connProbeAwaiting = false;
+    m_connApplyAwaiting = false;
+    m_connTestedValid = false;
+    m_connMessage.clear();
+    m_connMessageIsError = false;
+  }
+
+  std::optional<MpdEndpoint> Application::connectionCandidate(std::string& error) const {
+    // Member texts only: onChange keeps them synced with the widgets,
+    // and this also runs during scene builds where the Input pointers
+    // may still refer to the previous (destroyed) scene.
+    const std::string text = m_connText;
+    const std::string password = m_connPassword;
+    ConnectionStringParse parsed = parseMpdConnectionString(text);
+    if (!parsed.error.empty()) {
+      error = parsed.error;
+      return std::nullopt;
+    }
+    parsed.endpoint.password = password;
+    return parsed.endpoint;
+  }
+
+  bool Application::connectionCandidateTested() const {
+    if (!m_connTestedValid) {
+      return false;
+    }
+    std::string ignored;
+    const auto candidate = connectionCandidate(ignored);
+    return candidate.has_value() && *candidate == m_connTestedEndpoint;
+  }
+
+  void Application::testConnectionCandidate() {
+    if (m_connProbeAwaiting || m_connApplyAwaiting) {
+      return;
+    }
+    std::string error;
+    const auto candidate = connectionCandidate(error);
+    if (!candidate.has_value()) {
+      m_connTestedValid = false;
+      m_connMessage = error;
+      m_connMessageIsError = true;
+      requestRebuild();
+      return;
+    }
+    m_connPendingEndpoint = *candidate;
+    m_connTestedValid = false;
+    m_connProbeAwaiting = true;
+    m_connMessage = std::format("Testing {}…", displayMpdEndpoint(*candidate));
+    m_connMessageIsError = false;
+    kLog.info("testing MPD connection at {}", displayMpdEndpoint(*candidate));
+    m_worker.probeEndpoint(candidate->host, candidate->port, candidate->password);
+    requestRebuild();
+  }
+
+  void Application::applyConnectionCandidate() {
+    if (m_connProbeAwaiting || m_connApplyAwaiting) {
+      return;
+    }
+    std::string error;
+    const auto candidate = connectionCandidate(error);
+    if (!candidate.has_value()) {
+      m_connMessage = error;
+      m_connMessageIsError = true;
+      requestRebuild();
+      return;
+    }
+    if (!connectionCandidateTested()) {
+      m_connMessage = "Test the connection first — Apply unlocks once the test "
+                      "passes for exactly these values.";
+      m_connMessageIsError = true;
+      requestRebuild();
+      return;
+    }
+    saveMpdEndpointSettings(*candidate);
+    m_mpdEndpoint = ResolvedMpdEndpoint{*candidate, MpdEndpointSource::Gui};
+    m_connPendingEndpoint = *candidate;
+    m_connApplyAwaiting = true;
+    m_connMessage = std::format("Connecting to {}…", displayMpdEndpoint(*candidate));
+    m_connMessageIsError = false;
+    kLog.info("connecting to MPD at {} (saved from Settings)", displayMpdEndpoint(*candidate));
+    m_worker.requestReconnect(candidate->host, candidate->port, candidate->password);
+    requestRebuild();
+  }
+
+  void Application::setLocalStreamPlaybackEnabled(bool enabled) {
+    m_localStreamPlayback = enabled;
+    setSetting("stream.localPlayback", enabled ? "1" : "0");
+    updateLocalStreamPlayback();
+  }
+
+  // Local listening: while the server plays with a stream (httpd/
+  // shout) output enabled, mpv plays that stream on this machine.
+  // Transport/queue stay on MPD; pause/track changes ride the
+  // continuous stream (encoder silence while paused). Called on
+  // every Playback/Outputs update (1 Hz poll included), so URL or
+  // port/path setting changes apply within a second.
+  void Application::updateLocalStreamPlayback() {
+    if (m_streamPlayer == nullptr) {
+      return;
+    }
+    bool streamOutputOn = false;
+    for (const AudioOutputInfo& output : m_audioOutputs) {
+      if (output.enabled && isStreamOutputPlugin(output.plugin)) {
+        streamOutputOn = true;
+        break;
+      }
+    }
+    const auto url = streamUrlHint(m_mpdEndpoint.endpoint, m_streamPort, m_streamPath);
+    const bool want =
+        m_localStreamPlayback && m_playback.connected && streamOutputOn && url.has_value();
+    if (want) {
+      m_streamPlayer->start(*url, m_playback.volume >= 0 ? m_playback.volume : 100);
+    } else {
+      m_streamPlayer->stop();
+    }
+  }
+
   void Application::refreshStatusLabels() {
     if (m_statusLabel != nullptr) {
       if (m_library.connected || m_playback.connected) {
@@ -3294,7 +3555,12 @@ namespace mpdplayer {
     };
     actions.setVolume = [this](double volume) {
       const int level = static_cast<int>(std::round(std::clamp(volume, 0.0, 1.0) * 100.0));
-      DeferredCall::callLater([this, level] { m_worker.setVolume(level); });
+      DeferredCall::callLater([this, level] {
+        m_worker.setVolume(level);
+        if (m_streamPlayer != nullptr) {
+          m_streamPlayer->setVolume(level);
+        }
+      });
     };
     actions.setShuffle = [this](bool shuffle) {
       DeferredCall::callLater([this, shuffle] { m_worker.setShuffle(shuffle); });
@@ -3334,6 +3600,7 @@ namespace mpdplayer {
     }
     m_settingsDialogOpen = true;
     m_settingsDialogJustOpened = true;
+    syncConnectionFields(m_mpdEndpoint.endpoint);
     m_settingsScrollState = ScrollViewState{};
     m_worker.loadOutputs();
     requestRebuild();

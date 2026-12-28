@@ -72,6 +72,84 @@ namespace {
     CHECK_EQ_STR(displayMpdEndpoint(MpdEndpoint{.host = "example.org", .port = 6601}), "example.org:6601");
   }
 
+  void testConnectionStrings() {
+    const auto parse = [](const char* text) { return parseMpdConnectionString(text); };
+
+    const auto plain = parse("localhost:6600");
+    CHECK(plain.error.empty());
+    CHECK_EQ_STR(plain.endpoint.host, "localhost");
+    CHECK_EQ_INT(plain.endpoint.port, 6600);
+
+    const auto remote = parse("192.168.1.202:6600");
+    CHECK(remote.error.empty());
+    CHECK_EQ_STR(remote.endpoint.host, "192.168.1.202");
+    CHECK_EQ_INT(remote.endpoint.port, 6600);
+
+    const auto noPort = parse("nas.local");
+    CHECK(noPort.error.empty());
+    CHECK_EQ_STR(noPort.endpoint.host, "nas.local");
+    CHECK_EQ_INT(noPort.endpoint.port, 6600);
+
+    const auto customPort = parse("  example.org:7700 ");
+    CHECK(customPort.error.empty());
+    CHECK_EQ_STR(customPort.endpoint.host, "example.org");
+    CHECK_EQ_INT(customPort.endpoint.port, 7700);
+
+    const auto socket = parse("/run/user/1000/mpd/socket");
+    CHECK(socket.error.empty());
+    CHECK_EQ_STR(socket.endpoint.host, "/run/user/1000/mpd/socket");
+    CHECK_EQ_INT(socket.endpoint.port, 0);
+
+    const auto bracketed = parse("[::1]:6600");
+    CHECK(bracketed.error.empty());
+    CHECK_EQ_STR(bracketed.endpoint.host, "::1");
+    CHECK_EQ_INT(bracketed.endpoint.port, 6600);
+
+    const auto bracketedNoPort = parse("[::1]");
+    CHECK(bracketedNoPort.error.empty());
+    CHECK_EQ_STR(bracketedNoPort.endpoint.host, "::1");
+    CHECK_EQ_INT(bracketedNoPort.endpoint.port, 6600);
+
+    const auto bareIpv6 = parse("::1");
+    CHECK(bareIpv6.error.empty());
+    CHECK_EQ_STR(bareIpv6.endpoint.host, "::1");
+    CHECK_EQ_INT(bareIpv6.endpoint.port, 6600);
+
+    // Empty input falls back to the default local server.
+    const auto empty = parse("");
+    CHECK(empty.error.empty());
+    CHECK_EQ_STR(empty.endpoint.host, "localhost");
+    CHECK_EQ_INT(empty.endpoint.port, 6600);
+    const auto blank = parse("   ");
+    CHECK(blank.error.empty());
+    CHECK_EQ_STR(blank.endpoint.host, "localhost");
+    CHECK_EQ_INT(blank.endpoint.port, 6600);
+    CHECK(!parse(":6600").error.empty());
+    CHECK(!parse("localhost:").error.empty());
+    CHECK(!parse("localhost:abc").error.empty());
+    CHECK(!parse("localhost:70000").error.empty());
+    CHECK(!parse("[::1").error.empty());
+    CHECK(!parse("[]:6600").error.empty());
+    CHECK(!parse("local host:6600").error.empty());
+
+    // Round-trip: formatter output parses back to the same endpoint.
+    const MpdEndpoint endpoints[] = {
+        {.host = "localhost", .port = 6600},
+        {.host = "192.168.1.202", .port = 6600},
+        {.host = "nas.local", .port = 7700},
+        {.host = "::1", .port = 6600},
+        {.host = "/run/user/1000/mpd/socket", .port = 0},
+    };
+    for (const MpdEndpoint& endpoint : endpoints) {
+      const auto roundTrip = parseMpdConnectionString(connectionStringForEndpoint(endpoint));
+      CHECK(roundTrip.error.empty());
+      CHECK(roundTrip.endpoint.host == endpoint.host);
+      CHECK(roundTrip.endpoint.port == endpoint.port);
+    }
+    CHECK_EQ_STR(connectionStringForEndpoint({.host = "::1", .port = 6600}), "[::1]:6600");
+    CHECK_EQ_STR(connectionStringForEndpoint({.host = "", .port = 6600}), "localhost:6600");
+  }
+
   void testTrimField() {
     CHECK_EQ_STR(trimField("  localhost\t"), "localhost");
     CHECK_EQ_STR(trimField("no spaces"), "no spaces");
@@ -94,6 +172,14 @@ namespace {
     CHECK_EQ_STR(findMpdExecutable(dir.string() + ":/nonexistent"), fake.string());
     CHECK_EQ_STR(findMpdExecutable("/nonexistent"), "");
     CHECK_EQ_STR(findMpdExecutable(""), "");
+
+    // Generic PATH lookup (used for the mpv health check in Settings).
+    const fs::path fakeMpv = dir / "mpv";
+    { std::ofstream out(fakeMpv); out << "#!/bin/sh\n"; }
+    fs::permissions(fakeMpv, fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read, ec);
+    CHECK_EQ_STR(findExecutableOnPath("mpv", dir.string()), fakeMpv.string());
+    CHECK_EQ_STR(findExecutableOnPath("mpd", dir.string()), fake.string());
+    CHECK_EQ_STR(findExecutableOnPath("sirinia-no-such-tool", dir.string()), "");
     fs::remove_all(dir, ec);
   }
 
@@ -145,15 +231,58 @@ namespace {
     CHECK(!isSocketFile("/definitely/not/a/socket"));
   }
 
+  void testStreamHelpers() {
+    CHECK(isStreamOutputPlugin("httpd"));
+    CHECK(isStreamOutputPlugin("shout"));
+    CHECK(isStreamOutputPlugin("HTTPD"));
+    CHECK(!isStreamOutputPlugin("pulse"));
+    CHECK(!isStreamOutputPlugin("alsa"));
+    CHECK(!isStreamOutputPlugin(""));
+
+    CHECK_EQ_STR(outputPluginCaption("httpd"), "HTTP stream · httpd");
+    CHECK_EQ_STR(outputPluginCaption("shout"), "HTTP stream · shout");
+    CHECK_EQ_STR(outputPluginCaption("pulse"), "pulse");
+
+    const MpdEndpoint host{.host = "nas.local", .port = 6600};
+    CHECK_EQ_STR(streamUrlHint(host, 8000, "mpd.flac").value_or(""), "http://nas.local:8000/mpd.flac");
+    CHECK_EQ_STR(streamUrlHint(host, 8000, "/mpd.flac").value_or(""), "http://nas.local:8000/mpd.flac");
+    CHECK_EQ_STR(streamUrlHint(host, 18000, "mpd.flac").value_or(""), "http://nas.local:18000/mpd.flac");
+    CHECK_EQ_STR(streamUrlHint(host, 8000, "").value_or(""), "http://nas.local:8000/");
+    CHECK(!streamUrlHint(host, 0, "mpd.flac").has_value());
+    CHECK(!streamUrlHint(host, 65536, "mpd.flac").has_value());
+    CHECK(!streamUrlHint(MpdEndpoint{.host = "/run/user/1000/mpd/socket", .port = 0}, 8000, "mpd.flac")
+               .has_value());
+    CHECK(!streamUrlHint(MpdEndpoint{.host = "@mpd-abstract", .port = 0}, 8000, "mpd.flac").has_value());
+    CHECK(!streamUrlHint(MpdEndpoint{.host = "", .port = 6600}, 8000, "mpd.flac").has_value());
+    CHECK_EQ_STR(streamUrlHint(MpdEndpoint{.host = "::1", .port = 6600}, 8000, "mpd.flac").value_or(""),
+                 "http://[::1]:8000/mpd.flac");
+
+    CHECK(isValidStreamUrl("http://radio.example/stream"));
+    CHECK(isValidStreamUrl("https://radio.example/stream.mp3?x=1"));
+    CHECK(isValidStreamUrl("http://127.0.0.1:18000/mpd.flac"));
+    CHECK(isValidStreamUrl("http://localhost:8000/"));
+    CHECK(!isValidStreamUrl(""));
+    CHECK(!isValidStreamUrl("http://"));
+    CHECK(!isValidStreamUrl("http:///path"));
+    CHECK(!isValidStreamUrl("https://"));
+    CHECK(!isValidStreamUrl("ftp://radio.example/stream"));
+    CHECK(!isValidStreamUrl("radio.example/stream"));
+    CHECK(!isValidStreamUrl("http://radio.example/my stream"));
+    CHECK(!isValidStreamUrl(" http://radio.example/stream"));
+    CHECK(!isValidStreamUrl("http://radio.example/stream "));
+  }
+
 } // namespace
 
 int main() {
   testResolutionPrecedence();
   testPortParsing();
   testSocketHostsAndDisplay();
+  testConnectionStrings();
   testTrimField();
   testFindExecutable();
   testTcpProbe();
   testSocketCandidates();
+  testStreamHelpers();
   return testharness::report("mpd-endpoint");
 }

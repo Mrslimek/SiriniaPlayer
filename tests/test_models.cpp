@@ -446,6 +446,25 @@ namespace {
     }
   }
 
+  void testRepeatModeOf() {
+    // Every (repeat, single) combination another client can leave on
+    // the server, mapped to the UI mode with matching behavior:
+    // single (on or oneshot) + repeat = repeat one; single without
+    // repeat = stop after track.
+    const auto mode = [](bool repeat, int single) {
+      PlaybackSnapshot snapshot;
+      snapshot.repeat = repeat;
+      snapshot.single = single;
+      return repeatModeOf(snapshot);
+    };
+    CHECK_EQ_INT(mode(false, 0), 0);
+    CHECK_EQ_INT(mode(true, 0), 1);
+    CHECK_EQ_INT(mode(true, 1), 2);
+    CHECK_EQ_INT(mode(false, 1), 3);
+    CHECK_EQ_INT(mode(true, 2), 2);
+    CHECK_EQ_INT(mode(false, 2), 3);
+  }
+
 } // namespace
 
 int main() {
@@ -459,6 +478,7 @@ int main() {
   testSummarizeArtists();
   testSearch();
   testDisplayArtistAndSearch();
+  testRepeatModeOf();
   testSorting();
   testTrackColumns();
   testMissingPlaylistTracks();

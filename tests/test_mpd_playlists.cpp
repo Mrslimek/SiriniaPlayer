@@ -10,10 +10,21 @@
 //   tests/sandbox-mpd.sh start
 //   SIRINIA_TEST_MPD_PORT=16600 ./build/test_mpd_playlists
 //   tests/sandbox-mpd.sh stop
+//
+// With MPD_SANDBOX_HTTPD=1 on the sandbox start and
+// SIRINIA_TEST_HTTPD_PORT=18000 here, the HTTP-streaming section
+// (enable httpd output, play, fetch FLAC bytes, play the stream URL
+// back through the queue) also runs.
 
 #include "core/deferred_call.h"
 #include "mpd/mpd_worker.hpp"
 #include "test_harness.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +48,7 @@ namespace {
   std::string g_lastOperationLabel;
   bool g_playlistEventSeen = false;
   std::optional<std::vector<AudioOutputInfo>> g_outputs;
+  std::optional<WorkerUpdate> g_probeResult;
 
   bool pumpUntil(const std::function<bool()>& done, int timeoutMs = 8000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -84,6 +96,55 @@ namespace {
     return true;
   }
 
+  bool hasOutput(int id, bool enabled) {
+    return g_outputs.has_value() &&
+        std::ranges::any_of(*g_outputs,
+                            [id, enabled](const AudioOutputInfo& output) {
+                              return output.id == id && output.enabled == enabled;
+                            });
+  }
+
+  // Fetch the sandbox httpd stream (Phase C): connect like a phone or
+  // mpv would, read until the FLAC magic has arrived and at least a
+  // few KiB are buffered (headers precede the raw stream). Returns
+  // true when both hold within the timeout.
+  bool fetchStreamBytes(unsigned port, std::string& bytes, int timeoutMs = 15000) {
+    bytes.clear();
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+      return false;
+    }
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = ::htons(static_cast<std::uint16_t>(port));
+    address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+    bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+    const std::string request = "GET /mpd.flac HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
+    if (ok) {
+      ok = ::send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size());
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (ok && std::chrono::steady_clock::now() < deadline && bytes.size() < 8192) {
+      pollfd pfd{};
+      pfd.fd = fd;
+      pfd.events = POLLIN;
+      if (::poll(&pfd, 1, 500) <= 0) {
+        continue;
+      }
+      char buffer[4096];
+      const ssize_t received = ::recv(fd, buffer, sizeof(buffer), 0);
+      if (received <= 0) {
+        break;
+      }
+      bytes.append(buffer, static_cast<std::size_t>(received));
+      if (bytes.size() >= 1024 && bytes.find("fLaC") != std::string::npos) {
+        break;
+      }
+    }
+    ::close(fd);
+    return bytes.size() >= 1024 && bytes.find("fLaC") != std::string::npos;
+  }
+
 } // namespace
 
 int main() {
@@ -118,6 +179,8 @@ int main() {
       g_lastOperationLabel = update.operationLabel;
     } else if (update.kind == WorkerUpdate::Kind::OutputsUpdate && update.outputsOk) {
       g_outputs = std::move(update.outputs);
+    } else if (update.kind == WorkerUpdate::Kind::ConnectionProbeResult) {
+      g_probeResult = std::move(update);
     }
   });
   worker.configureEndpoint(host, port, "");
@@ -227,9 +290,10 @@ int main() {
   CHECK(pumpUntil(
       [] { return !libraryHas("TestPL2") && !libraryHas("SavedQ") && !libraryHas("ExternallyRenamed"); }));
 
-  // Baseline outputs load (single null output in the sandbox).
+  // Baseline outputs load (null output id 0; an httpd output may also
+  // be present when the sandbox was started with MPD_SANDBOX_HTTPD=1).
   worker.loadOutputs();
-  CHECK(pumpUntil([] { return g_outputs.has_value() && g_outputs->size() == 1 && (*g_outputs)[0].enabled; }));
+  CHECK(pumpUntil([] { return hasOutput(0, true); }));
 
   // Cross-client output sync: toggle the sandbox null output through
   // a second connection; the worker's idle output subscription must
@@ -242,7 +306,7 @@ int main() {
     CHECK(external.setOutputEnabled(0, false, externalError));
     external.disconnect();
   }
-  CHECK(pumpUntil([] { return g_outputs.has_value() && g_outputs->size() == 1 && !(*g_outputs)[0].enabled; }, 12000));
+  CHECK(pumpUntil([] { return hasOutput(0, false); }, 12000));
   {
     MpdClient external;
     std::string externalError;
@@ -251,7 +315,114 @@ int main() {
     CHECK(external.setOutputEnabled(0, true, externalError));
     external.disconnect();
   }
-  CHECK(pumpUntil([] { return g_outputs.has_value() && g_outputs->size() == 1 && (*g_outputs)[0].enabled; }, 12000));
+  CHECK(pumpUntil([] { return hasOutput(0, true); }, 12000));
+
+  // HTTP streaming (Phase C), only when the sandbox was started with
+  // an httpd output (MPD_SANDBOX_HTTPD=1) and its port is passed as
+  // SIRINIA_TEST_HTTPD_PORT: enable the stream output through the
+  // worker, play a track on loop, then fetch the stream like an
+  // external player would and verify FLAC bytes arrive. Finally play
+  // the sandbox's own stream URL through the queue (the C2 inbound
+  // path) and confirm it becomes the current track.
+  const char* httpdPortEnv = std::getenv("SIRINIA_TEST_HTTPD_PORT");
+  if (httpdPortEnv != nullptr && httpdPortEnv[0] != '\0') {
+    const unsigned httpdPort = static_cast<unsigned>(std::atoi(httpdPortEnv));
+    worker.loadOutputs();
+    CHECK(pumpUntil([] {
+      return g_outputs.has_value() &&
+          std::ranges::any_of(*g_outputs, [](const AudioOutputInfo& output) {
+            return output.plugin == "httpd";
+          });
+    }));
+    int httpdId = -1;
+    if (g_outputs.has_value()) {
+      for (const AudioOutputInfo& output : *g_outputs) {
+        if (output.plugin == "httpd") {
+          httpdId = output.id;
+        }
+      }
+    }
+    CHECK(httpdId >= 0);
+    if (httpdId >= 0) {
+      worker.setOutputEnabled(httpdId, true);
+      CHECK(pumpUntil([&] { return hasOutput(httpdId, true); }, 12000));
+
+      worker.setRepeatMode(2); // loop the 1-second fixture while fetching
+      worker.playContext({uri0}, 0);
+      CHECK(pumpUntil([&] {
+        return g_playback.has_value() && g_playback->current.has_value() &&
+            g_playback->current->uri == uri0 && g_playback->state == PlayState::Play;
+      }));
+
+      std::string streamBytes;
+      const bool fetched = fetchStreamBytes(httpdPort, streamBytes);
+      std::printf("mpd-playlists: fetched %zu stream bytes from httpd port %u\n", streamBytes.size(),
+                  httpdPort);
+      CHECK(fetched);
+
+      // Inbound: the worker adds/plays the stream URL like any queue
+      // URI (server-side curl input). Stream tracks report no finite
+      // duration; playback must still come up with the URL current.
+      const std::string streamUrl = std::format("http://127.0.0.1:{}/mpd.flac", httpdPort);
+      worker.playContext({streamUrl}, 0);
+      const bool inboundOk = pumpUntil(
+          [&] {
+            return g_playback.has_value() && g_playback->current.has_value() &&
+                g_playback->current->uri == streamUrl;
+          },
+          15000);
+      CHECK(inboundOk);
+      if (g_playback.has_value() && g_playback->current.has_value()) {
+        std::printf("mpd-playlists: stream track duration=%.3f total=%.3f\n",
+                    g_playback->current->durationSeconds, g_playback->totalSeconds);
+      }
+
+      worker.setRepeatMode(0);
+      worker.playContext({uri0}, 0);
+      CHECK(pumpUntil([&] {
+        return g_playback.has_value() && g_playback->current.has_value() &&
+            g_playback->current->uri == uri0;
+      }));
+      worker.setOutputEnabled(httpdId, false);
+      CHECK(pumpUntil([&] { return hasOutput(httpdId, false); }, 12000));
+    }
+  }
+
+  // ProbeEndpoint health checks (Settings → Test connection): the
+  // sandbox endpoint answers with a version; a dead port fails; and a
+  // failed probe leaves the live session fully usable (the probe runs
+  // on a throwaway connection).
+  g_probeResult.reset();
+  worker.probeEndpoint(host, port, "");
+  CHECK(pumpUntil([] { return g_probeResult.has_value(); }));
+  CHECK(g_probeResult.has_value() && g_probeResult->connectionOk);
+  CHECK(g_probeResult.has_value() && !g_probeResult->connectionVersion.empty());
+  CHECK(g_probeResult.has_value() && g_probeResult->connectionHost == host &&
+        g_probeResult->connectionPort == port);
+
+  g_probeResult.reset();
+  worker.probeEndpoint("127.0.0.1", 1, "");
+  CHECK(pumpUntil([] { return g_probeResult.has_value(); }, 15000));
+  CHECK(g_probeResult.has_value() && !g_probeResult->connectionOk);
+  CHECK(g_probeResult.has_value() && !g_probeResult->connectionError.empty());
+
+  g_playback.reset();
+  worker.requestRefresh();
+  CHECK(pumpUntil([] { return g_playback.has_value() && g_playback->connected && !g_playback->mock; }));
+
+  // Repeat modes: each UI mode lands on the server as the expected
+  // (repeat, single) combination and reads back through status.
+  const auto checkRepeatMode = [&](int mode, bool repeat, int single) {
+    g_playback.reset();
+    worker.setRepeatMode(mode);
+    CHECK(pumpUntil([&] {
+      return g_playback.has_value() && g_playback->repeat == repeat && g_playback->single == single;
+    }));
+  };
+  checkRepeatMode(1, true, 0);  // repeat queue
+  checkRepeatMode(2, true, 1);  // repeat one
+  checkRepeatMode(3, false, 2); // stop after track (oneshot)
+  checkRepeatMode(0, false, 0); // off
 
   worker.stop();
   return testharness::report("mpd-playlists");

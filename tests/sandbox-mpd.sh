@@ -7,6 +7,12 @@
 # Fixtures: three generated WAVs (alpha/beta/gamma) in a temp music dir,
 # null audio output (never touches the user's real sink), all state in
 # a temp dir. The user's real mpd (port 6600) is never touched.
+#
+# Optional HTTP stream output (Phase C verification): with
+# MPD_SANDBOX_HTTPD=1 an `httpd` output (flac encoder) is added on
+# MPD_SANDBOX_HTTPD_PORT (default 18000, loopback only), so the gated
+# test can enable it, play a track, and fetch stream bytes from
+# http://127.0.0.1:<port>/mpd.flac.
 set -euo pipefail
 
 SANDBOX_DIR="${MPD_SANDBOX_DIR:-/tmp/opencode/mpd-sandbox}"
@@ -48,6 +54,20 @@ audio_output {
     name "sandbox-null"
 }
 EOF
+  if [ "${MPD_SANDBOX_HTTPD:-}" = "1" ]; then
+    cat >> "$SANDBOX_DIR/mpd.conf" <<EOF
+audio_output {
+    type "httpd"
+    name "sandbox-stream"
+    encoder "flac"
+    port "${MPD_SANDBOX_HTTPD_PORT:-18000}"
+    bind_to_address "127.0.0.1"
+    format "44100:16:2"
+    max_clients "8"
+    tags "yes"
+}
+EOF
+  fi
   rm -f "$SANDBOX_DIR/mpd.db"
   setsid nohup mpd --no-daemon "$SANDBOX_DIR/mpd.conf" > "$SANDBOX_DIR/mpd.stdout.log" 2>&1 < /dev/null &
   echo $! > "$SANDBOX_DIR/mpd.pid"
@@ -60,7 +80,11 @@ EOF
     sleep 0.1
   done
   mpc -h 127.0.0.1 -p "$PORT" update >/dev/null 2>&1 || true
-  echo "MPD_HOST=127.0.0.1 MPD_PORT=$PORT MPD_SANDBOX_DIR=$SANDBOX_DIR"
+  httpd_env=""
+  if [ "${MPD_SANDBOX_HTTPD:-}" = "1" ]; then
+    httpd_env=" MPD_SANDBOX_HTTPD_PORT=${MPD_SANDBOX_HTTPD_PORT:-18000}"
+  fi
+  echo "MPD_HOST=127.0.0.1 MPD_PORT=$PORT MPD_SANDBOX_DIR=$SANDBOX_DIR$httpd_env"
 }
 
 stop() {
