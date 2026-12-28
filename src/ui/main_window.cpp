@@ -3181,6 +3181,7 @@ namespace mpdplayer {
       m_repeatButton = nullptr;
       m_consumeButton = nullptr;
       m_queueButton = nullptr;
+      m_lyricsButton = nullptr;
       m_outputsButton = nullptr;
       m_progressBar = nullptr;
       m_nowArtwork = nullptr;
@@ -4923,6 +4924,31 @@ namespace mpdplayer {
             .minWidth = 36.0F,
             .minHeight = 36.0F,
             .onClick = [this] { toggleOutputsPopup(); },
+            .configure = [](Button& button) { button.setTabStop(false); },
+        }));
+        rightZone->addChild(ui::button({
+            .out = &m_lyricsButton,
+            .glyph = "article",
+            .glyphSize = 18.0F,
+            .variant = ButtonVariant::Ghost,
+            .tooltip = "Lyrics — show synchronized lyrics for the current track",
+            .minWidth = 36.0F,
+            .minHeight = 36.0F,
+            .styleRadius = Style::radiusMd,
+            .onClick = [this] {
+              if (m_page != Page::NowPlaying) {
+                openNowPlayingView();
+              }
+              m_lyricsOpen = !m_lyricsOpen;
+              if (m_lyricsOpen && m_playback.current.has_value() &&
+                  m_lyricsUri != m_playback.current->uri) {
+                m_lyricsUri = m_playback.current->uri;
+                m_lyricsLoaded = false;
+                m_lyricsLines.clear();
+                m_worker->fetchLyrics(*m_playback.current);
+              }
+              requestRebuild();
+            },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
         rightZone->addChild(ui::button({
@@ -6731,6 +6757,14 @@ namespace mpdplayer {
     }
     if (m_queueButton != nullptr) {
       m_queueButton->setSelected(m_page == Page::Queue);
+    }
+    if (m_lyricsButton != nullptr) {
+      m_lyricsButton->setVisible(m_backendCapabilities.lyrics);
+      const bool hasLyrics = current != nullptr && current->hasLyrics;
+      m_lyricsButton->setEnabled(hasLyrics);
+      m_lyricsButton->setSelected(m_lyricsOpen && m_page == Page::NowPlaying);
+      m_lyricsButton->setTooltip(hasLyrics ? "Lyrics — show synchronized lyrics; click again to hide"
+                                            : "No lyrics available for this track");
     }
     if (m_outputsButton != nullptr) {
       m_outputsButton->setVisible(m_backendCapabilities.outputs);

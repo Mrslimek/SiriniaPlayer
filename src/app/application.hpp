@@ -700,6 +700,7 @@ namespace mpdplayer {
     Button* m_repeatButton = nullptr;
     Button* m_consumeButton = nullptr;
     Button* m_queueButton = nullptr;
+    Button* m_lyricsButton = nullptr;
     Button* m_outputsButton = nullptr;
     std::unique_ptr<Node> m_outputsPopupWidget;
     std::unique_ptr<Node> m_outputsPopupOverlayWidget;
