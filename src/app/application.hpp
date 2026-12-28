@@ -5,7 +5,7 @@
 #include "metadata/artist_artwork.hpp"
 #include "theme/noctalia_palette.hpp"
 #include "mpd/mpd_endpoint.hpp"
-#include "mpd/mpd_worker.hpp"
+#include "backend/backend.hpp"
 #include "render/animation/animation_manager.h"
 #include "render/core/async_texture_cache.h"
 #include "render/gl_shared_context.h"
@@ -380,7 +380,8 @@ namespace mpdplayer {
     AsyncTextureCache m_asyncTextures;
     AnimationManager m_animations;
     InputDispatcher m_inputDispatcher;
-    MpdWorker m_worker;
+    // Active music backend (MPD today; see src/backend/backend.hpp).
+    std::unique_ptr<IMusicBackend> m_worker;
     // Local playback of the server's HTTP stream via mpv (started
     // when a stream output is enabled and MPD is playing).
     std::unique_ptr<LocalStreamPlayer> m_streamPlayer;
