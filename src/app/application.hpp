@@ -110,6 +110,11 @@ namespace mpdplayer {
     }
   };
 
+  // The one active music source. Exactly one backend is active at a
+  // time; switching replaces the whole library/playback surface (no
+  // merging across sources). Persisted as `backend.kind`.
+  enum class BackendKind : std::uint8_t { Mpd, Local, Mock };
+
   class Application {
   public:
     Application();
@@ -137,6 +142,15 @@ namespace mpdplayer {
     // (setting + connection + stream output enabled).
     void updateLocalStreamPlayback();
     void commitStreamPath(const std::string& text);
+    // Backend selection: factory + callback attach + total switch
+    // (stops current backend, resets library/playback/navigation
+    // state, starts the new source). See BackendKind.
+    void attachWorkerCallback();
+    void switchBackend(BackendKind kind);
+    void commitLocalMusicDir(const std::string& text);
+    // Playback position for lyrics highlighting: last snapshot value
+    // interpolated by wall-clock while playing.
+    [[nodiscard]] double effectivePlaybackSeconds() const;
     // Settings → MPD inline connection editor: sync fields from an
     // endpoint, read the current candidate from the field texts,
     // health-check it (Test), and save+reconnect (Apply, tested only).
@@ -383,6 +397,11 @@ namespace mpdplayer {
     // Active music backend (MPD today; see src/backend/backend.hpp).
     std::unique_ptr<IMusicBackend> m_worker;
     BackendCapabilities m_backendCapabilities;
+    BackendKind m_backendKind = BackendKind::Mpd;
+    std::string m_localMusicDir;
+    Input* m_localDirInput = nullptr;
+    std::string m_localDirText;
+    std::string m_localDirError;
     // Local playback of the server's HTTP stream via mpv (started
     // when a stream output is enabled and MPD is playing).
     std::unique_ptr<LocalStreamPlayer> m_streamPlayer;
@@ -694,6 +713,14 @@ namespace mpdplayer {
     Node* m_menuOverlayNode = nullptr;
     bool m_menuVisible = false;
     std::optional<Track> m_npOverrideTrack;
+    // Lyrics panel (track details): fetched on demand for the track
+    // in m_lyricsUri, rendered only when the active backend supports
+    // lyrics (m_backendCapabilities.lyrics).
+    bool m_lyricsOpen = false;
+    std::string m_lyricsUri;
+    bool m_lyricsLoaded = false;
+    std::vector<LyricLine> m_lyricsLines;
+    std::chrono::steady_clock::time_point m_playbackUpdatedAt{};
     Slider* m_progressBar = nullptr;
     Image* m_nowArtwork = nullptr;
     Glyph* m_nowArtworkPlaceholder = nullptr;

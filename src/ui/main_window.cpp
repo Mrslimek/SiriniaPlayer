@@ -3350,6 +3350,14 @@ namespace mpdplayer {
         if (m_hiddenNavPages.contains(def.page)) {
           continue;
         }
+        // Sources that cannot provide a section do not render it at
+        // all (capabilities gating, e.g. no stored playlists/folders).
+        if (def.page == Page::Playlists && !m_backendCapabilities.playlists) {
+          continue;
+        }
+        if (def.page == Page::Folders && !m_backendCapabilities.folders) {
+          continue;
+        }
         const Page target = def.page;
         rail->addChild(ui::button({
             .glyph = def.glyph,
@@ -4333,6 +4341,7 @@ namespace mpdplayer {
       };
       auto header = ui::row({.align = FlexAlign::Start, .gap = 12.0F});
       header->addChild(ghostButton("chevron-left", "", "Close track details and go back", [this] { closeNowPlayingView(); }));
+      Flex* headerRaw = header.get();
       content->addChild(std::move(header));
 
       const auto current = currentTrack();
@@ -4342,6 +4351,36 @@ namespace mpdplayer {
         break;
       }
       m_npUri = current->uri;
+
+      if (m_backendCapabilities.lyrics) {
+        // Rendered only for backends that can supply lyrics at all;
+        // enabled only when this track actually has some.
+        headerRaw->addChild(ui::button({
+            .text = "Lyrics",
+            .glyph = "article",
+            .enabled = current->hasLyrics,
+            .selected = m_lyricsOpen,
+            .variant = ButtonVariant::Ghost,
+            .tooltip = current->hasLyrics ? "Show lyrics for this track" : "No lyrics available for this track",
+            .minHeight = Style::controlHeightSm,
+            .styleRadius = Style::radiusMd,
+            .onClick = [this, currentTrack] {
+              m_lyricsOpen = !m_lyricsOpen;
+              if (m_lyricsOpen) {
+                if (const auto track = currentTrack()) {
+                  if (m_lyricsUri != track->uri) {
+                    m_lyricsUri = track->uri;
+                    m_lyricsLoaded = false;
+                    m_lyricsLines.clear();
+                    m_worker->fetchLyrics(*track);
+                  }
+                }
+              }
+              requestRebuild();
+            },
+            .configure = [](Button& button) { button.setTabStop(false); },
+        }));
+      }
 
       const bool wide = w >= 760.0F;
       const float artSize = std::min({wide ? w * 0.38F : w * 0.55F, h * 0.62F, 520.0F});
@@ -4528,6 +4567,74 @@ namespace mpdplayer {
 
       hero->addChild(std::move(info));
       content->addChild(std::move(hero));
+
+      if (m_backendCapabilities.lyrics && m_lyricsOpen) {
+        auto lyricsPanel = ui::column({.align = FlexAlign::Stretch, .gap = 4.0F});
+        lyricsPanel->addChild(sectionHeading("LYRICS"));
+        const auto lyricsCaption = [](const char* text) {
+          return ui::label({
+              .text = text,
+              .fontSize = Style::fontSizeCaption,
+              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              .maxLines = 2,
+          });
+        };
+        if (!current->hasLyrics) {
+          lyricsPanel->addChild(lyricsCaption("No lyrics for this track."));
+        } else {
+          if (m_lyricsUri != current->uri) {
+            m_lyricsUri = current->uri;
+            m_lyricsLoaded = false;
+            m_lyricsLines.clear();
+            m_worker->fetchLyrics(*current);
+          }
+          if (!m_lyricsLoaded) {
+            lyricsPanel->addChild(lyricsCaption("Loading lyrics…"));
+          } else if (m_lyricsLines.empty()) {
+            lyricsPanel->addChild(lyricsCaption("No lyrics found."));
+          } else {
+            const double position = effectivePlaybackSeconds();
+            int currentLine = -1;
+            for (std::size_t i = 0; i < m_lyricsLines.size(); ++i) {
+              const LyricLine& line = m_lyricsLines[i];
+              if (line.timeSeconds >= 0.0 && line.timeSeconds <= position) {
+                currentLine = static_cast<int>(i);
+              }
+            }
+            const std::size_t shown = std::min<std::size_t>(m_lyricsLines.size(), 300);
+            for (std::size_t i = 0; i < shown; ++i) {
+              const LyricLine& line = m_lyricsLines[i];
+              if (line.timeSeconds >= 0.0) {
+                const double seekTo = line.timeSeconds;
+                lyricsPanel->addChild(ui::button({
+                    .text = line.text.empty() ? std::string{"(instrumental)"} : line.text,
+                    .fontSize = Style::fontSizeBody,
+                    .selected = static_cast<int>(i) == currentLine,
+                    .contentAlign = ButtonContentAlign::Start,
+                    .variant = ButtonVariant::Ghost,
+                    .tooltip = "Seek to this line",
+                    .minHeight = 28.0F,
+                    .onClick = [this, seekTo] { m_worker->seekCurrent(seekTo); },
+                    .configure = [](Button& button) { button.setTabStop(false); },
+                }));
+              } else {
+                lyricsPanel->addChild(ui::label({
+                    .text = line.text,
+                    .fontSize = Style::fontSizeBody,
+                    .color = colorSpecFromRole(ColorRole::OnSurface),
+                    .maxLines = 2,
+                }));
+              }
+            }
+            if (m_lyricsLines.size() > shown) {
+              lyricsPanel->addChild(lyricsCaption(
+                  std::format("+{} more lines", m_lyricsLines.size() - shown).c_str()));
+            }
+          }
+        }
+        content->addChild(ui::separator({.orientation = SeparatorOrientation::HorizontalRule}));
+        content->addChild(std::move(lyricsPanel));
+      }
       break;
     }
     case Page::Settings: {
@@ -5187,17 +5294,58 @@ namespace mpdplayer {
         return endControl(ui::toggle({.checkedImmediate = checked, .onChange = onChange}));
       };
 
-      section("MPD", "server");
+      const MpdEndpoint& effectiveEndpoint = m_mpdEndpoint.endpoint;
+      const std::string shownServer =
+          serverText == "—" ? displayMpdEndpoint(effectiveEndpoint) : serverText;
+      const char* endpointSource = m_mpdEndpoint.source == MpdEndpointSource::Environment
+          ? "From MPD_HOST / MPD_PORT (environment overrides the saved value)."
+          : m_mpdEndpoint.source == MpdEndpointSource::Gui
+              ? "Saved in Sirinia — change it any time below."
+              : "Default (localhost:6600) — not configured yet.";
+      section("Source", "server");
       {
+        Flex* cardBody = card("Library source");
+        const auto sourceRow = [&](BackendKind kind, const char* title, const std::string& subtitle,
+                                   const char* glyph) {
+          const bool active = kind == m_backendKind;
+          settingsRow(cardBody, title, subtitle.c_str(),
+                      endControl(ui::button({
+                          .text = active ? "Active" : "Switch",
+                          .glyph = glyph,
+                          .enabled = !active,
+                          .variant = active ? ButtonVariant::Ghost : ButtonVariant::Primary,
+                          .tooltip = active
+                              ? "Current library source"
+                              : "Switch the whole library and playback to this source "
+                                "(current playback stops; sources are never merged)",
+                          .minHeight = Style::controlHeightSm,
+                          .styleRadius = Style::radiusMd,
+                          .onClick = [this, kind] { switchBackend(kind); },
+                          .configure = [](Button& button) { button.setTabStop(false); },
+                      })));
+        };
+        sourceRow(BackendKind::Mpd, "MPD server",
+                  std::format("{} — {}", shownServer, endpointSource), "server");
+        sourceRow(BackendKind::Local, "Local music folder", m_localMusicDir, "folder");
+        sourceRow(BackendKind::Mock, "Mock demo library", "Built-in demo tracks (no server, no audio)", "music");
+        {
+          // Health check for the external player: it makes local
+          // HTTP-stream listening (MPD source) and all local-file
+          // playback (Local source) work at all.
+          const std::string mpvPath = mpvExecutablePath();
+          const bool mpvUnavailable = m_backendKind == BackendKind::Mpd && m_streamPlayer != nullptr &&
+              m_streamPlayer->unavailable();
+          const std::string mpvText = mpvUnavailable        ? "Unavailable (failed to start)"
+                                      : mpvPath.empty()     ? "Not installed"
+                                      : std::format("Installed — {}", mpvPath);
+          settingsRow(cardBody, "Local player (mpv)",
+                      "External player used for local audio (HTTP stream listening and "
+                      "local-file playback). Optional — Sirinia runs fully without it.",
+                      valueControl(mpvText));
+        }
+      }
+      if (m_backendKind == BackendKind::Mpd) {
         Flex* cardBody = card("MPD");
-        const MpdEndpoint& effectiveEndpoint = m_mpdEndpoint.endpoint;
-        const std::string shownServer =
-            serverText == "—" ? displayMpdEndpoint(effectiveEndpoint) : serverText;
-        const char* endpointSource = m_mpdEndpoint.source == MpdEndpointSource::Environment
-            ? "From MPD_HOST / MPD_PORT (environment overrides the saved value)."
-            : m_mpdEndpoint.source == MpdEndpointSource::Gui
-                ? "Saved in Sirinia — change it any time below."
-                : "Default (localhost:6600) — not configured yet.";
         settingsRow(cardBody, "Status", connected ? "MPD server connection." : "", valueControl(statusText));
         settingsRow(cardBody, "Server", endpointSource, valueControl(shownServer));
         {
@@ -5361,24 +5509,38 @@ namespace mpdplayer {
                           .ellipsize = TextEllipsize::End,
                       }));
         }
-        {
-          // Health check for the streaming side: the external player
-          // that makes local HTTP-stream listening work at all.
-          const std::string mpvPath = mpvExecutablePath();
-          const bool mpvUnavailable = m_streamPlayer != nullptr && m_streamPlayer->unavailable();
-          const std::string mpvText = mpvUnavailable        ? "Unavailable (failed to start)"
-                                      : mpvPath.empty()     ? "Not installed"
-                                      : std::format("Installed — {}", mpvPath);
-          settingsRow(cardBody, "Local player (mpv)",
-                      "External player used to hear the HTTP stream on this machine "
-                      "(Settings → Playback → Play stream locally). Optional — Sirinia "
-                      "runs fully without it.",
-                      valueControl(mpvText));
-        }
         if (!m_streamSettingsError.empty()) {
           settingsCaption(cardBody, m_streamSettingsError.c_str());
         }
         settingsRow(cardBody, "MPD version", "", valueControl(versionText));
+      }
+      if (m_backendKind == BackendKind::Local) {
+        Flex* cardBody = card("Local music");
+        settingsRow(cardBody, "Music folder",
+                    "Folder scanned for audio files (empty = ~/Music). Press Enter to save and rescan.",
+                    endControl(ui::input({
+                        .out = &m_localDirInput,
+                        .value = m_localDirText,
+                        .placeholder = "~/Music",
+                        .width = 170.0F,
+                        .height = Style::controlHeight,
+                        .onChange = [this](const std::string& entered) { m_localDirText = entered; },
+                        .onSubmit = [this](const std::string& entered) { commitLocalMusicDir(entered); },
+                        .submitOnFocusLoss = true,
+                    })));
+        if (!m_localDirError.empty()) {
+          settingsCaption(cardBody, m_localDirError.c_str());
+        }
+        settingsRow(cardBody, "Volume",
+                    "Tracks play through mpv on this machine; loudness is per-app in your "
+                    "system mixer (PipeWire).",
+                    valueControl("mpv / PipeWire"));
+      }
+      if (m_backendKind == BackendKind::Mock) {
+        Flex* cardBody = card("Demo library");
+        settingsRow(cardBody, "Mock library",
+                    "Fixed demo tracks with a simulated queue. No server and no audio output.",
+                    valueControl("Demo"));
       }
       {
         Flex* cardBody = card("Music library");
@@ -5389,9 +5551,10 @@ namespace mpdplayer {
                     endControl(ui::button({
                         .text = "Rescan library",
                         .glyph = "refresh",
-                        .enabled = m_databaseUpdateState != DatabaseUpdateState::Running && (connected || mock),
+                        .enabled = m_databaseUpdateState != DatabaseUpdateState::Running && (connected || mock) &&
+                            m_backendCapabilities.rescan,
                         .variant = ButtonVariant::Primary,
-                        .tooltip = "Rescan music library — ask MPD to re-read your music files",
+                        .tooltip = "Rescan music library — re-read the active source's music files",
                         .minHeight = Style::controlHeightSm,
                         .styleRadius = Style::radiusMd,
                         .onClick = [this] { m_worker->startRescan(); },
@@ -5400,7 +5563,7 @@ namespace mpdplayer {
       }
 
       section("Playback", "volume");
-      {
+      if (m_backendCapabilities.outputs) {
         Flex* cardBody = card("Audio outputs");
         if (!m_audioOutputsLoaded) {
           settingsRow(cardBody, "Audio outputs",
@@ -6562,6 +6725,7 @@ namespace mpdplayer {
       m_queueButton->setSelected(m_page == Page::Queue);
     }
     if (m_outputsButton != nullptr) {
+      m_outputsButton->setVisible(m_backendCapabilities.outputs);
       m_outputsButton->setSelected(m_outputsPopupVisible);
       m_outputsButton->setEnabled(m_playback.connected || m_library.connected || m_playback.mock || m_library.mock);
     }
