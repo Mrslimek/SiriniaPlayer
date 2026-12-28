@@ -35,8 +35,9 @@ optdepends=(
 provides=('sirinia')
 conflicts=('sirinia' 'sirinia-git')
 source_x86_64=("https://github.com/Mrslimek/SiriniaPlayer/releases/download/v${pkgver}/sirinia-${pkgver}-x86_64.tar.xz")
-sha256sums_x86_64=('SKIP')
+sha256sums_x86_64=('98c6a667386b09e2b74039ab5fc1a9b20a682f5d040214236761df1370328196')
 
 package() {
-  cp -a "$srcdir/sirinia-$pkgver-x86_64/usr/." "$pkgdir/usr/"
+  mkdir -p "$pkgdir/usr"
+  cp -a "$srcdir/usr/." "$pkgdir/usr/"
 }
