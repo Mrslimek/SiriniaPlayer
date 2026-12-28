@@ -8,6 +8,7 @@
 #include "core/deferred_call.h"
 #include "core/input/key_modifiers.h"
 #include "core/log.h"
+#include "core/timer_manager.h"
 #include "core/ui_phase.h"
 #include "render/backend/render_backend.h"
 #include "render/codecs/codecs.h"
@@ -1134,6 +1135,11 @@ namespace mpdplayer {
       if (m_tooltipVisible) {
         refreshTooltip();
       }
+      // The vendored library never pumps its timers itself: hosts must call
+      // tick() and honor pollTimeoutMs(). Without this, the first-frame
+      // pending-content poll (and cursor blink / stepper repeat) never fire
+      // and a held first frame can leave the window unmapped forever.
+      TimerManager::instance().tick();
       while (wl_display_prepare_read(m_wayland.display()) != 0) {
         if (dispatchPending() < 0) {
           m_shutdown = true;
@@ -1183,6 +1189,10 @@ namespace mpdplayer {
       int timeoutMs = 250;
       if (Surface::hasPendingFrameWork() || Surface::hasPendingRenders()) {
         timeoutMs = 0;
+      }
+      const int timerTimeoutMs = TimerManager::instance().pollTimeoutMs();
+      if (timerTimeoutMs >= 0) {
+        timeoutMs = std::min(timeoutMs, timerTimeoutMs);
       }
       const int pollResult = ::poll(fds.data(), fds.size(), timeoutMs);
       if (pollResult < 0) {
