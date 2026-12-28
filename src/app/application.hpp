@@ -356,11 +356,6 @@ namespace mpdplayer {
     void setSort(Page page, SortSpec spec);
     [[nodiscard]] std::string sortSummary(Page page) const;
     void showSortMenu(Page page, Node* anchor, float offsetX, float offsetY);
-    void persistTrackColumns();
-    void refreshTracksHeaderCells();
-    void tracksHeaderPressed(int cell, bool resizing, float sceneX);
-    void tracksHeaderMoved(int cell, float sceneX);
-    void tracksHeaderClicked(int cell);
     const Album* findAlbum(const std::string& key) const;
     [[nodiscard]] std::filesystem::path artCachePathFor(const Album& album) const;
     [[nodiscard]] std::filesystem::path artCachePathForKey(const std::string& key) const;
@@ -536,21 +531,6 @@ namespace mpdplayer {
     SortSpec m_playlistsSort;
     SortSpec m_foldersSort;
     std::vector<TrackColumnDef> m_trackColumns;
-    struct TracksHeaderCellState {
-      Flex* root = nullptr;
-      InputArea* area = nullptr;
-      Label* label = nullptr;
-    };
-    std::array<TracksHeaderCellState, 6> m_tracksHeaderCells{};
-    struct TracksHeaderDragState {
-      bool active = false;
-      bool resizing = false;
-      bool moved = false;
-      float startSceneX = 0.0F;
-      float startWidth = 0.0F;
-      int cell = -1;
-    };
-    TracksHeaderDragState m_tracksHeaderDrag;
     std::string m_lastActivationKey;
     std::chrono::steady_clock::time_point m_lastActivationTime{};
     std::unordered_set<std::string> m_collapsedAlbums;

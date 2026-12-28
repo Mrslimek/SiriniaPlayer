@@ -851,28 +851,37 @@ namespace mpdplayer {
     loadSort(sortSettingKey(Page::Folders), m_foldersSort);
     m_trackColumns = defaultTrackColumns();
     if (const auto saved = getSetting("columns.tracks")) {
+      // Legacy drag-written widths are discarded (they could leave
+      // every column clamped at the old 56px drag minimum, squeezing
+      // the table into the left edge); only the saved column ORDER
+      // is honored, widths come from the defaults (flex columns
+      // expand to fill, like the Albums/Artists lists).
+      std::vector<std::string> savedOrder;
       std::size_t start = 0;
       while (start <= saved->size()) {
         const std::size_t comma = saved->find(',', start);
         const std::string entry = saved->substr(start, comma == std::string::npos ? std::string::npos : comma - start);
         const std::size_t colon = entry.rfind(':');
         if (colon != std::string::npos) {
-          const std::string id = entry.substr(0, colon);
-          try {
-            const float width = std::stof(entry.substr(colon + 1));
-            for (auto& def : m_trackColumns) {
-              if (def.id == id) {
-                def.width = width;
-              }
-            }
-          } catch (const std::exception&) {
-          }
+          savedOrder.push_back(entry.substr(0, colon));
         }
         if (comma == std::string::npos) {
           break;
         }
         start = comma + 1;
       }
+      const auto savedIndex = [&savedOrder](const std::string& id) {
+        for (std::size_t i = 0; i < savedOrder.size(); ++i) {
+          if (savedOrder[i] == id) {
+            return i;
+          }
+        }
+        return savedOrder.size();
+      };
+      std::stable_sort(m_trackColumns.begin(), m_trackColumns.end(), [&savedIndex](const TrackColumnDef& a,
+                                                                                   const TrackColumnDef& b) {
+        return savedIndex(a.id) < savedIndex(b.id);
+      });
     }
     m_listAdapter->trackColumns = &m_trackColumns;
     if (const auto saved = getSetting("view.gridZoom")) {
@@ -2815,128 +2824,6 @@ namespace mpdplayer {
                        }});
     }
     showEntityMenu(anchor, offsetX, offsetY, std::move(items));
-  }
-
-  void Application::persistTrackColumns() {
-    std::string joined;
-    for (const auto& def : m_trackColumns) {
-      if (!joined.empty()) {
-        joined += ",";
-      }
-      joined += def.id + ":" + std::to_string(static_cast<int>(std::round(def.width)));
-    }
-    setSetting("columns.tracks", joined);
-  }
-
-  void Application::refreshTracksHeaderCells() {
-    for (std::size_t i = 0; i < m_tracksHeaderCells.size() && i < m_trackColumns.size(); ++i) {
-      auto& cell = m_tracksHeaderCells[i];
-      if (cell.root == nullptr || cell.label == nullptr) {
-        continue;
-      }
-      const auto& def = m_trackColumns[i];
-      std::string text = trackColumnTitle(def.id);
-      if (m_tracksSort.field == def.id) {
-        text += m_tracksSort.descending ? " ↓" : " ↑";
-      }
-      cell.label->setText(text);
-      const bool flex = def.width <= 0.0F;
-      if (cell.area != nullptr) {
-        cell.area->setFlexGrow(flex ? 1.0F : 0.0F);
-      }
-      cell.root->setFlexGrow(flex ? 1.0F : 0.0F);
-      cell.root->setMinWidth(flex ? 90.0F : def.width);
-      cell.root->setMaxWidth(flex ? std::numeric_limits<float>::max() : def.width);
-    }
-  }
-
-  void Application::tracksHeaderPressed(int cell, bool resizing, float sceneX) {
-    // A press on the resize handle may also reach the cell area (nested
-    // areas); keep an in-flight drag on the same cell instead of
-    // restarting it (and never lose the resizing flag that way).
-    const TracksHeaderDragState previous = m_tracksHeaderDrag;
-    if (previous.active && previous.cell == cell) {
-      m_tracksHeaderDrag = previous;
-      m_tracksHeaderDrag.resizing = previous.resizing || resizing;
-      return;
-    }
-    m_tracksHeaderDrag = TracksHeaderDragState{};
-    m_tracksHeaderDrag.active = true;
-    m_tracksHeaderDrag.resizing = resizing;
-    m_tracksHeaderDrag.cell = cell;
-    m_tracksHeaderDrag.startSceneX = sceneX;
-    if (cell >= 0 && cell < static_cast<int>(m_tracksHeaderCells.size()) && m_tracksHeaderCells[static_cast<std::size_t>(cell)].root != nullptr) {
-      m_tracksHeaderDrag.startWidth = m_tracksHeaderCells[static_cast<std::size_t>(cell)].root->width();
-    }
-  }
-
-  void Application::tracksHeaderMoved(int cell, float sceneX) {
-    auto& drag = m_tracksHeaderDrag;
-    if (!drag.active || drag.cell != cell) {
-      return;
-    }
-    const float delta = sceneX - drag.startSceneX;
-    if (std::abs(delta) > 3.0F) {
-      drag.moved = true;
-    }
-    if (!drag.moved) {
-      return;
-    }
-    const int pos = drag.cell;
-    if (pos < 0 || pos >= static_cast<int>(m_trackColumns.size())) {
-      return;
-    }
-    if (drag.resizing) {
-      m_trackColumns[static_cast<std::size_t>(pos)].width = std::clamp(drag.startWidth + delta, 56.0F, 640.0F);
-      refreshTracksHeaderCells();
-      if (m_listView != nullptr) {
-        m_listView->notifyDataChanged();
-      }
-      return;
-    }
-    float cellW = 120.0F;
-    if (pos < static_cast<int>(m_tracksHeaderCells.size()) && m_tracksHeaderCells[static_cast<std::size_t>(pos)].root != nullptr) {
-      cellW = m_tracksHeaderCells[static_cast<std::size_t>(pos)].root->width();
-    }
-    const float threshold = cellW * 0.5F + 12.0F;
-    const int count = static_cast<int>(m_trackColumns.size());
-    if (delta > threshold && pos + 1 < count) {
-      std::swap(m_trackColumns[static_cast<std::size_t>(pos)], m_trackColumns[static_cast<std::size_t>(pos + 1)]);
-      drag.cell = pos + 1;
-      drag.startSceneX = sceneX;
-      refreshTracksHeaderCells();
-      if (m_listView != nullptr) {
-        m_listView->notifyDataChanged();
-      }
-    } else if (delta < -threshold && pos > 0) {
-      std::swap(m_trackColumns[static_cast<std::size_t>(pos)], m_trackColumns[static_cast<std::size_t>(pos - 1)]);
-      drag.cell = pos - 1;
-      drag.startSceneX = sceneX;
-      refreshTracksHeaderCells();
-      if (m_listView != nullptr) {
-        m_listView->notifyDataChanged();
-      }
-    }
-  }
-
-  void Application::tracksHeaderClicked(int cell) {
-    const TracksHeaderDragState drag = m_tracksHeaderDrag;
-    m_tracksHeaderDrag = TracksHeaderDragState{};
-    if (drag.active && drag.moved) {
-      persistTrackColumns();
-      if (m_listView != nullptr) {
-        m_listView->notifyDataChanged();
-      }
-      return;
-    }
-    const int pos = drag.active ? drag.cell : cell;
-    if (pos < 0 || pos >= static_cast<int>(m_trackColumns.size())) {
-      return;
-    }
-    SortSpec spec;
-    spec.field = m_trackColumns[static_cast<std::size_t>(pos)].id;
-    spec.descending = m_tracksSort.field == spec.field && !m_tracksSort.descending;
-    setSort(Page::Tracks, spec);
   }
 
   bool Application::activationAllowed(const std::string& key) {

@@ -1002,6 +1002,28 @@ namespace mpdplayer {
       std::function<void()> m_onPlay;
     };
 
+    // Static column layout for the Albums/Artists list views (shared by
+    // the header row and the pooled rows' bindCells data). Width 0 =
+    // flexible column; fixed widths are logical px.
+    struct ListColumnDef {
+      const char* id;
+      const char* title;
+      float width;
+      bool rightAlign;
+      const char* sortField;
+    };
+    constexpr ListColumnDef kAlbumListColumns[] = {
+        {"title", "Album", 0.0F, false, "title"},
+        {"artist", "Artist", 0.0F, false, "artist"},
+        {"year", "Year", 64.0F, true, "year"},
+        {"tracks", "Tracks", 80.0F, true, "tracks"},
+    };
+    constexpr ListColumnDef kArtistListColumns[] = {
+        {"title", "Artist", 0.0F, false, "name"},
+        {"albums", "Albums", 80.0F, true, "albums"},
+        {"tracks", "Tracks", 80.0F, true, "tracks"},
+    };
+
     // One pooled list row with the buttons a page needs. The adapter rebinds
     // the text and callbacks; the buttons read the bound track.
     class TrackRow final : public Flex {
@@ -1317,19 +1339,61 @@ namespace mpdplayer {
         m_index->setParticipatesInLayout(!on);
       }
 
-      void bindColumns(const Track& track, const std::vector<TrackColumnDef>& defs, const std::string& highlightQuery) {
+      // Generic columns-mode binding shared by the Tracks details view
+      // (bindColumns) and the Albums/Artists list views: positional
+      // cells, fixed width where > 0 else flexGrow, title cell styled
+      // medium/on-surface and search-highlighted.
+      void bindCells(const std::vector<std::string>& texts, const std::vector<float>& widths,
+                     const std::vector<bool>& rightAlign, std::optional<std::size_t> titleIndex,
+                     const std::string& highlightQuery) {
         for (std::size_t i = 0; i < m_columnLabels.size(); ++i) {
           Label* label = m_columnLabels[i];
           if (label == nullptr) {
             continue;
           }
-          if (i >= defs.size()) {
+          if (i >= texts.size()) {
             label->setText("");
             label->setFlexGrow(0.0F);
             label->setMinWidth(0.0F);
             label->setMaxWidth(0.0F);
             continue;
           }
+          const std::string& text = texts[i];
+          const bool isTitle = titleIndex.has_value() && i == *titleIndex;
+          if (isTitle && !highlightQuery.empty()) {
+            label->setUseMarkup(true);
+            label->setText(highlightedMarkup(text, highlightQuery));
+          } else {
+            if (label->useMarkup()) {
+              label->setUseMarkup(false);
+            }
+            label->setText(text);
+          }
+          label->setFontWeight(isTitle ? FontWeight::Medium : FontWeight::Normal);
+          label->setColor(colorSpecFromRole(isTitle ? ColorRole::OnSurface : ColorRole::OnSurfaceVariant));
+          label->setTextAlign(i < rightAlign.size() && rightAlign[i] ? TextAlign::End : TextAlign::Start);
+          const float width = i < widths.size() ? widths[i] : 0.0F;
+          if (width > 0.0F) {
+            label->setFlexGrow(0.0F);
+            label->setMinWidth(width);
+            label->setMaxWidth(width);
+          } else {
+            label->setFlexGrow(1.0F);
+            label->setMinWidth(80.0F);
+            label->setMaxWidth(std::numeric_limits<float>::max());
+          }
+        }
+      }
+
+      void bindColumns(const Track& track, const std::vector<TrackColumnDef>& defs, const std::string& highlightQuery) {
+        std::vector<std::string> texts;
+        std::vector<float> widths;
+        std::vector<bool> rightAlign;
+        std::optional<std::size_t> titleIndex;
+        texts.reserve(defs.size());
+        widths.reserve(defs.size());
+        rightAlign.reserve(defs.size());
+        for (std::size_t i = 0; i < defs.size(); ++i) {
           const TrackColumnDef& def = defs[i];
           std::string text;
           if (def.id == "artist") {
@@ -1345,30 +1409,15 @@ namespace mpdplayer {
             text = formatTime(track.durationSeconds);
           } else {
             text = track.displayTitle();
-          }
-          const bool isTitle = def.id == "title";
-          if (isTitle && !highlightQuery.empty()) {
-            label->setUseMarkup(true);
-            label->setText(highlightedMarkup(text, highlightQuery));
-          } else {
-            if (label->useMarkup()) {
-              label->setUseMarkup(false);
+            if (def.id == "title") {
+              titleIndex = i;
             }
-            label->setText(text);
           }
-          label->setFontWeight(isTitle ? FontWeight::Medium : FontWeight::Normal);
-          label->setColor(colorSpecFromRole(isTitle ? ColorRole::OnSurface : ColorRole::OnSurfaceVariant));
-          label->setTextAlign(def.id == "duration" ? TextAlign::End : TextAlign::Start);
-          if (def.width > 0.0F) {
-            label->setFlexGrow(0.0F);
-            label->setMinWidth(def.width);
-            label->setMaxWidth(def.width);
-          } else {
-            label->setFlexGrow(1.0F);
-            label->setMinWidth(80.0F);
-            label->setMaxWidth(std::numeric_limits<float>::max());
-          }
+          texts.push_back(std::move(text));
+          widths.push_back(def.width);
+          rightAlign.push_back(def.id == "duration");
         }
+        bindCells(texts, widths, rightAlign, titleIndex, highlightQuery);
       }
 
       void bindTrack(const Track& track, int position) {
@@ -2408,8 +2457,12 @@ namespace mpdplayer {
           onShowArtistMenu(name, anchor, offX, offY);
         }
       };
-      row.bindText("", artist.name,
-                   std::format("{} albums · {} tracks", artist.albumCount, artist.trackCount), "", highlightQuery);
+      row.setColumnsMode(true);
+      row.bindCells({artist.name, std::to_string(artist.albumCount), std::to_string(artist.trackCount)},
+                    {kArtistListColumns[0].width, kArtistListColumns[1].width, kArtistListColumns[2].width},
+                    {kArtistListColumns[0].rightAlign, kArtistListColumns[1].rightAlign,
+                     kArtistListColumns[2].rightAlign},
+                    0, highlightQuery);
       std::string artPath;
       if (artPathForArtist) {
         artPath = artPathForArtist(artist.name);
@@ -2522,13 +2575,15 @@ namespace mpdplayer {
           onShowAlbumMenu(album, anchor, offX, offY);
         }
       };
-      row.bindText("",
-                   album->title,
-                   joinParts({album->artist,
-                              album->year > 0 ? std::to_string(album->year) : std::string{},
-                              std::format("{} tracks", album->tracks.size())}),
-                   "",
-                   highlightQuery);
+      row.setColumnsMode(true);
+      row.bindCells(
+          {album->title, album->artist, album->year > 0 ? std::to_string(album->year) : std::string{},
+           std::to_string(album->tracks.size())},
+          {kAlbumListColumns[0].width, kAlbumListColumns[1].width, kAlbumListColumns[2].width,
+           kAlbumListColumns[3].width},
+          {kAlbumListColumns[0].rightAlign, kAlbumListColumns[1].rightAlign, kAlbumListColumns[2].rightAlign,
+           kAlbumListColumns[3].rightAlign},
+          0, highlightQuery);
       row.showLeadGlyph(nullptr);
       row.showArtwork(true);
       if (!album->tracks.empty()) {
@@ -3557,94 +3612,103 @@ namespace mpdplayer {
     // Tracks details header (Luciole-style columns): click a cell to
     // sort, drag a cell to reorder, drag its right-edge handle to
     // resize. Widths/order persist in columns.tracks.
-    const auto makeTracksHeader = [this, w]() {
-      m_tracksHeaderCells = {};
+    // Static column header for the list views (Albums/Artists/Tracks), mirroring
+    // the Tracks details header geometry (36px artwork spacer, 12px
+    // gaps/padding) so labels sit over their row columns. trailingWidth
+    // reserves the rows' trailing buttons (play + menu) on the right.
+    const auto makeListHeader = [this, w](const ListColumnDef* defs, std::size_t count, float trailingWidth,
+                                          Page page) {
       auto header = ui::row({.align = FlexAlign::Center, .gap = 12.0F, .paddingV = 6.0F, .paddingH = 12.0F});
       const auto clearSpacer = [](Box& box) { box.setFill(clearColorSpec()); };
       header->addChild(ui::box({.width = 36.0F, .height = 36.0F, .configure = clearSpacer}));
-      // InputArea children measure as zero without explicit sizes, so
-      // every header cell gets a computed width up front (the flex
-      // column absorbs whatever the fixed columns leave).
       float fixedSum = 0.0F;
       int flexCount = 0;
-      for (const auto& def : m_trackColumns) {
-        if (def.width > 0.0F) {
-          fixedSum += def.width;
+      for (std::size_t i = 0; i < count; ++i) {
+        if (defs[i].width > 0.0F) {
+          fixedSum += defs[i].width;
         } else {
           ++flexCount;
         }
       }
-      const float cellGaps = m_trackColumns.size() > 1 ? 12.0F * static_cast<float>(m_trackColumns.size() - 1) : 0.0F;
-      const float columnsWidth = std::max(200.0F, w - m_sidebarWidth - 200.0F);
+      const float cellGaps = count > 1 ? 12.0F * static_cast<float>(count - 1) : 0.0F;
+      // Exact row math (TrackRow): content width minus paddings, the
+      // artwork spacer and the trailing buttons, so header and row
+      // columns share identical cell boundaries at any window width
+      // (the previous magic-constant formula drifted when narrow).
+      const float contentWidth = std::max(0.0F, w - m_sidebarWidth - 41.0F);
+      const float columnsArea = contentWidth - 72.0F - (trailingWidth + 12.0F);
       const float flexWidth =
-          flexCount > 0 ? std::max(90.0F, (columnsWidth - fixedSum - cellGaps) / static_cast<float>(flexCount)) : 0.0F;
+          flexCount > 0 ? std::max(80.0F, (columnsArea - fixedSum - cellGaps) / static_cast<float>(flexCount)) : 0.0F;
       auto columns = ui::row({.align = FlexAlign::Center, .gap = 12.0F, .flexGrow = 1.0F});
       Flex* columnsRaw = static_cast<Flex*>(header->addChild(std::move(columns)));
-      for (std::size_t i = 0; i < m_trackColumns.size() && i < m_tracksHeaderCells.size(); ++i) {
-        const TrackColumnDef& def = m_trackColumns[i];
+      for (std::size_t i = 0; i < count; ++i) {
+        const ListColumnDef& def = defs[i];
         const bool flex = def.width <= 0.0F;
         const float cellW = flex ? flexWidth : def.width;
-        ui::FlexProps cellProps{
-            .out = &m_tracksHeaderCells[i].root,
+        auto cell = ui::row({
             .align = FlexAlign::Center,
-            .gap = 2.0F,
-            .minWidth = flex ? 90.0F : def.width,
+            .minWidth = flex ? 80.0F : def.width,
             .maxWidth = cellW,
             .width = cellW,
             .height = 28.0F,
-        };
-        auto cellRoot = ui::row(cellProps);
-        Flex* cellRaw = cellRoot.get();
-        cellRaw->addChild(ui::label({
-            .out = &m_tracksHeaderCells[i].label,
-            .text = trackColumnTitle(def.id),
+        });
+        std::string labelText = def.title;
+        if (const SortSpec* spec = sortSpecFor(page);
+            spec != nullptr && spec->field == def.sortField) {
+          labelText += spec->descending ? " ↓" : " ↑";
+        }
+        cell->addChild(ui::label({
+            .text = labelText,
             .fontSize = Style::fontSizeCaption,
             .fontWeight = FontWeight::Medium,
             .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
             .maxLines = 1,
+            .textAlign = def.rightAlign ? TextAlign::End : TextAlign::Start,
             .flexGrow = 1.0F,
         }));
-        auto handle = ui::inputArea({
-            .acceptedButtons = InputArea::buttonMask(BTN_LEFT),
-            .cursorShape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE,
-            .hitShape = InputArea::HitShape::Rect,
-            .width = 10.0F,
-            .height = 28.0F,
-            .onMotion = [this, i](const InputArea::PointerData& data) { tracksHeaderMoved(static_cast<int>(i), data.sceneX); },
-            .onPress = [this, i](const InputArea::PointerData& data) { tracksHeaderPressed(static_cast<int>(i), true, data.sceneX); },
-            .onClick = [this, i](const InputArea::PointerData&) { tracksHeaderClicked(static_cast<int>(i)); },
-            .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
-        });
-        handle->addChild(ui::box({
-            .width = 2.0F,
-            .height = 18.0F,
-            .configure = [](Box& box) {
-              box.setFill(colorSpecFromRole(ColorRole::OutlineVariant));
-              box.setRadius(1.0F);
-              box.setPosition(4.0F, 5.0F);
-            },
-        }));
-        cellRaw->addChild(std::move(handle));
+        if (i + 1 < count) {
+          cell->addChild(ui::box({
+              .width = 2.0F,
+              .height = 18.0F,
+              .configure = [](Box& box) {
+                box.setFill(colorSpecFromRole(ColorRole::OutlineVariant));
+                box.setRadius(1.0F);
+              },
+          }));
+        }
         auto cellArea = ui::inputArea({
-            .out = &m_tracksHeaderCells[i].area,
             .acceptedButtons = InputArea::buttonMask(BTN_LEFT),
             .cursorShape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER,
             .hitShape = InputArea::HitShape::Rect,
             .width = cellW,
             .height = 28.0F,
-            .onMotion = [this, i](const InputArea::PointerData& data) { tracksHeaderMoved(static_cast<int>(i), data.sceneX); },
-            .onPress = [this, i](const InputArea::PointerData& data) { tracksHeaderPressed(static_cast<int>(i), false, data.sceneX); },
-            .onClick = [this, i](const InputArea::PointerData&) { tracksHeaderClicked(static_cast<int>(i)); },
+            .onClick = [this, page, field = def.sortField](const InputArea::PointerData&) {
+              SortSpec spec;
+              spec.field = field;
+              const SortSpec* current = sortSpecFor(page);
+              spec.descending = current != nullptr && current->field == field && !current->descending;
+              setSort(page, spec);
+            },
             .configure = [](InputArea& inputArea) { inputArea.setTabStop(false); },
         });
-        cellArea->addChild(std::move(cellRoot));
+        cellArea->addChild(std::move(cell));
         columnsRaw->addChild(std::move(cellArea));
       }
-      // Trailing reserve matches the row's trailing menu button
-      // (32px); track rows no longer carry a Play button.
-      header->addChild(ui::box({.width = 32.0F, .height = 36.0F, .configure = clearSpacer}));
-      refreshTracksHeaderCells();
+      header->addChild(ui::box({.width = trailingWidth, .height = 36.0F, .configure = clearSpacer}));
       return header;
+    };
+    // Tracks details header: the shared list header driven by the
+    // persisted column definitions (order and fixed widths honored).
+    // The old bespoke drag-reorder/resize header (with its post-layout
+    // cell mutation) is gone; columns are no longer user-resizable,
+    // matching Albums/Artists.
+    const auto makeTracksHeader = [&]() {
+      std::vector<ListColumnDef> cols;
+      cols.reserve(m_trackColumns.size());
+      for (const auto& def : m_trackColumns) {
+        cols.push_back({def.id.c_str(), trackColumnTitle(def.id), def.width, def.id == "duration", def.id.c_str()});
+      }
+      return makeListHeader(cols.data(), cols.size(), 32.0F, Page::Tracks);
     };
     // Miller (columns) view for Folders: one list column per folder
     // level; double-clicking a folder pushes/truncates the path,
@@ -3838,6 +3902,7 @@ namespace mpdplayer {
         m_listAdapter->highlightQuery = m_albumsQuery;
         m_listAdapter->albums = &m_visibleAlbums;
         m_listAdapter->currentQueuePos = -1;
+        content->addChild(makeListHeader(kAlbumListColumns, std::size(kAlbumListColumns), 76.0F, Page::Albums));
         content->addChild(makeList(m_albumScrollState));
       } else {
         content->addChild(ui::virtualGridView({
@@ -3973,6 +4038,7 @@ namespace mpdplayer {
         m_entityGridAdapter->artists = &m_visibleArtists;
         content->addChild(makeEntityGrid(m_artistsGridScrollState));
       } else {
+        content->addChild(makeListHeader(kArtistListColumns, std::size(kArtistListColumns), 76.0F, Page::Artists));
         content->addChild(makeList(m_listScrollState));
       }
       break;

@@ -56,7 +56,7 @@ namespace mpdplayer {
   }
 
   std::vector<TrackColumnDef> defaultTrackColumns() {
-    return {{"title", 0.0F}, {"artist", 190.0F}, {"album", 190.0F}, {"year", 56.0F}, {"genre", 130.0F}, {"duration", 84.0F}};
+    return {{"title", 0.0F}, {"artist", 0.0F}, {"album", 0.0F}, {"year", 56.0F}, {"genre", 130.0F}, {"duration", 84.0F}};
   }
 
   std::string formatTime(double seconds) {
