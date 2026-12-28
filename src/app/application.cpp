@@ -13,6 +13,7 @@
 #include "ui/controls/image.h"
 #include "ui/controls/input.h"
 #include "ui/controls/label.h"
+#include "system/wayland_clipboard.hpp"
 #include "wayland/toplevel_surface.h"
 
 #include <algorithm>
@@ -165,8 +166,11 @@ namespace mpdplayer {
     }
 
     bool loadLocalStreamPlaybackSetting() {
+      // Opt-in: local stream listening is OFF unless explicitly saved
+      // on, so connecting to a server with a stream output enabled
+      // never starts sound on this machine uninvited.
       const auto value = getSetting("stream.localPlayback");
-      return !value.has_value() || *value != "0";
+      return value.has_value() && *value != "0";
     }
 
     // Stepped grid tile sizes (Luciole zoom ladder idea, adapted to
@@ -796,6 +800,8 @@ namespace mpdplayer {
   }
 
   Application::~Application() {
+    Input::setTextClipboard(nullptr);
+    m_clipboard.reset();
     if (m_mpris != nullptr) {
       m_mpris->stop();
     }
@@ -824,6 +830,9 @@ namespace mpdplayer {
       kLog.error("compositor does not provide xdg-shell");
       return 1;
     }
+    // Clipboard transport for text fields (Ctrl+V paste etc.).
+    m_clipboard = std::make_unique<WaylandClipboard>(m_wayland);
+    Input::setTextClipboard(m_clipboard.get());
 
     m_glShared.initialize(m_wayland.display(), true);
     m_renderContext.initialize(m_glShared);
@@ -1022,6 +1031,10 @@ namespace mpdplayer {
       if (m_streamPlayer != nullptr) {
         m_streamPlayer->addPollFds(fds);
       }
+      const std::size_t clipboardStart = fds.size();
+      if (m_clipboard != nullptr) {
+        m_clipboard->addPollFds(fds);
+      }
 
       int timeoutMs = 250;
       if (Surface::hasPendingFrameWork() || Surface::hasPendingRenders()) {
@@ -1089,6 +1102,16 @@ namespace mpdplayer {
       }
       if (streamReady && m_streamPlayer != nullptr) {
         m_streamPlayer->dispatchReady(fds, streamStart);
+      }
+      bool clipboardReady = false;
+      for (std::size_t i = clipboardStart; i < fds.size(); ++i) {
+        if (fds[i].revents != 0) {
+          clipboardReady = true;
+          break;
+        }
+      }
+      if (clipboardReady && m_clipboard != nullptr) {
+        m_clipboard->dispatchReady(fds, clipboardStart);
       }
       if (m_streamPlayer != nullptr) {
         m_streamPlayer->tick();
@@ -1336,6 +1359,59 @@ namespace mpdplayer {
         if (m_surface != nullptr) {
           m_surface->requestLayout();
         }
+      } else if (m_connApplyAwaiting) {
+        // Settings → Apply: the reconnect outcome for the inline
+        // connection editor. The candidate was verified by the probe
+        // moments ago, so failure here means it died in between.
+        m_connApplyAwaiting = false;
+        if (update.connectionOk) {
+          m_connMessage = std::format("Connected to {}.",
+                                      displayMpdEndpoint(update.connectionHost, update.connectionPort));
+          m_connMessageIsError = false;
+          m_worker.loadOutputs();
+        } else {
+          m_connTestedValid = false;
+          m_connMessage =
+              std::format("Could not connect to {} — {}. Check the address (and the password) and that "
+                          "MPD is running there, then test again.",
+                          displayMpdEndpoint(update.connectionHost, update.connectionPort),
+                          update.connectionError.empty() ? std::string("no answer from the server")
+                                                         : update.connectionError);
+          m_connMessageIsError = true;
+        }
+        m_rebuildRequested = true;
+        if (m_surface != nullptr) {
+          m_surface->requestLayout();
+        }
+      }
+      break;
+    }
+    case WorkerUpdate::Kind::ConnectionProbeResult: {
+      if (!m_connProbeAwaiting) {
+        break;
+      }
+      m_connProbeAwaiting = false;
+      const std::string shown =
+          displayMpdEndpoint(update.connectionHost, update.connectionPort);
+      if (update.connectionOk) {
+        m_connTestedValid = true;
+        m_connTestedEndpoint = m_connPendingEndpoint;
+        m_connMessage = update.connectionVersion.empty()
+            ? std::format("OK — MPD answering at {}.", shown)
+            : std::format("OK — MPD {} answering at {}.", update.connectionVersion, shown);
+        m_connMessageIsError = false;
+      } else {
+        m_connTestedValid = false;
+        m_connMessage = std::format("No answer from {} — {}. Check the address (and the password) and "
+                                    "that MPD is running there.",
+                                    shown,
+                                    update.connectionError.empty() ? std::string("connection failed")
+                                                                   : update.connectionError);
+        m_connMessageIsError = true;
+      }
+      m_rebuildRequested = true;
+      if (m_surface != nullptr) {
+        m_surface->requestLayout();
       }
       break;
     }
@@ -2997,6 +3073,97 @@ namespace mpdplayer {
     requestRebuild();
   }
 
+  std::string Application::mpvExecutablePath() const {
+    return findExecutableOnPath("mpv", envOrEmpty("PATH"));
+  }
+
+  void Application::syncConnectionFields(const MpdEndpoint& endpoint) {
+    m_connText = connectionStringForEndpoint(endpoint);
+    m_connPassword = endpoint.password;
+    m_connProbeAwaiting = false;
+    m_connApplyAwaiting = false;
+    m_connTestedValid = false;
+    m_connMessage.clear();
+    m_connMessageIsError = false;
+  }
+
+  std::optional<MpdEndpoint> Application::connectionCandidate(std::string& error) const {
+    // Member texts only: onChange keeps them synced with the widgets,
+    // and this also runs during scene builds where the Input pointers
+    // may still refer to the previous (destroyed) scene.
+    const std::string text = m_connText;
+    const std::string password = m_connPassword;
+    ConnectionStringParse parsed = parseMpdConnectionString(text);
+    if (!parsed.error.empty()) {
+      error = parsed.error;
+      return std::nullopt;
+    }
+    parsed.endpoint.password = password;
+    return parsed.endpoint;
+  }
+
+  bool Application::connectionCandidateTested() const {
+    if (!m_connTestedValid) {
+      return false;
+    }
+    std::string ignored;
+    const auto candidate = connectionCandidate(ignored);
+    return candidate.has_value() && *candidate == m_connTestedEndpoint;
+  }
+
+  void Application::testConnectionCandidate() {
+    if (m_connProbeAwaiting || m_connApplyAwaiting) {
+      return;
+    }
+    std::string error;
+    const auto candidate = connectionCandidate(error);
+    if (!candidate.has_value()) {
+      m_connTestedValid = false;
+      m_connMessage = error;
+      m_connMessageIsError = true;
+      requestRebuild();
+      return;
+    }
+    m_connPendingEndpoint = *candidate;
+    m_connTestedValid = false;
+    m_connProbeAwaiting = true;
+    m_connMessage = std::format("Testing {}…", displayMpdEndpoint(*candidate));
+    m_connMessageIsError = false;
+    kLog.info("testing MPD connection at {}", displayMpdEndpoint(*candidate));
+    m_worker.probeEndpoint(candidate->host, candidate->port, candidate->password);
+    requestRebuild();
+  }
+
+  void Application::applyConnectionCandidate() {
+    if (m_connProbeAwaiting || m_connApplyAwaiting) {
+      return;
+    }
+    std::string error;
+    const auto candidate = connectionCandidate(error);
+    if (!candidate.has_value()) {
+      m_connMessage = error;
+      m_connMessageIsError = true;
+      requestRebuild();
+      return;
+    }
+    if (!connectionCandidateTested()) {
+      m_connMessage = "Test the connection first — Apply unlocks once the test "
+                      "passes for exactly these values.";
+      m_connMessageIsError = true;
+      requestRebuild();
+      return;
+    }
+    saveMpdEndpointSettings(*candidate);
+    m_mpdEndpoint = ResolvedMpdEndpoint{*candidate, MpdEndpointSource::Gui};
+    m_connPendingEndpoint = *candidate;
+    m_connApplyAwaiting = true;
+    m_connMessage = std::format("Connecting to {}…", displayMpdEndpoint(*candidate));
+    m_connMessageIsError = false;
+    kLog.info("connecting to MPD at {} (saved from Settings)", displayMpdEndpoint(*candidate));
+    m_worker.requestReconnect(candidate->host, candidate->port, candidate->password);
+    requestRebuild();
+  }
+
   void Application::setLocalStreamPlaybackEnabled(bool enabled) {
     m_localStreamPlayback = enabled;
     setSetting("stream.localPlayback", enabled ? "1" : "0");
@@ -3422,6 +3589,7 @@ namespace mpdplayer {
     }
     m_settingsDialogOpen = true;
     m_settingsDialogJustOpened = true;
+    syncConnectionFields(m_mpdEndpoint.endpoint);
     m_settingsScrollState = ScrollViewState{};
     m_worker.loadOutputs();
     requestRebuild();

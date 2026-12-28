@@ -510,21 +510,35 @@ namespace mpdplayer {
     if (!ensureOk(error)) {
       return false;
     }
-    bool ok = false;
+    // Both halves are always attempted (clearing the sticky error
+    // between them): short-circuiting on a failed first command
+    // would leave the server in a mismatched repeat/single combo
+    // that behaves like a different UI mode entirely.
+    bool ok = true;
+    const auto step = [this, &ok, &error](bool stepOk) {
+      if (stepOk) {
+        return;
+      }
+      if (ok) {
+        error = errorMessage();
+      }
+      ok = false;
+      (void)mpd_connection_clear_error(m_connection);
+    };
     if (mode == 2) {
-      ok = mpd_run_repeat(m_connection, true) && mpd_run_single_state(m_connection, MPD_SINGLE_ON);
+      step(mpd_run_repeat(m_connection, true));
+      step(mpd_run_single_state(m_connection, MPD_SINGLE_ON));
     } else if (mode == 3) {
-      ok = mpd_run_repeat(m_connection, false) && mpd_run_single_state(m_connection, MPD_SINGLE_ONESHOT);
+      step(mpd_run_repeat(m_connection, false));
+      step(mpd_run_single_state(m_connection, MPD_SINGLE_ONESHOT));
     } else if (mode == 1) {
-      ok = mpd_run_single_state(m_connection, MPD_SINGLE_OFF) && mpd_run_repeat(m_connection, true);
+      step(mpd_run_single_state(m_connection, MPD_SINGLE_OFF));
+      step(mpd_run_repeat(m_connection, true));
     } else {
-      ok = mpd_run_single_state(m_connection, MPD_SINGLE_OFF) && mpd_run_repeat(m_connection, false);
+      step(mpd_run_single_state(m_connection, MPD_SINGLE_OFF));
+      step(mpd_run_repeat(m_connection, false));
     }
-    if (ok) {
-      return true;
-    }
-    error = errorMessage();
-    return false;
+    return ok;
   }
 
   std::string MpdClient::serverVersion() const {

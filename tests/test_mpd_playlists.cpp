@@ -48,6 +48,7 @@ namespace {
   std::string g_lastOperationLabel;
   bool g_playlistEventSeen = false;
   std::optional<std::vector<AudioOutputInfo>> g_outputs;
+  std::optional<WorkerUpdate> g_probeResult;
 
   bool pumpUntil(const std::function<bool()>& done, int timeoutMs = 8000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -178,6 +179,8 @@ int main() {
       g_lastOperationLabel = update.operationLabel;
     } else if (update.kind == WorkerUpdate::Kind::OutputsUpdate && update.outputsOk) {
       g_outputs = std::move(update.outputs);
+    } else if (update.kind == WorkerUpdate::Kind::ConnectionProbeResult) {
+      g_probeResult = std::move(update);
     }
   });
   worker.configureEndpoint(host, port, "");
@@ -384,6 +387,42 @@ int main() {
       CHECK(pumpUntil([&] { return hasOutput(httpdId, false); }, 12000));
     }
   }
+
+  // ProbeEndpoint health checks (Settings → Test connection): the
+  // sandbox endpoint answers with a version; a dead port fails; and a
+  // failed probe leaves the live session fully usable (the probe runs
+  // on a throwaway connection).
+  g_probeResult.reset();
+  worker.probeEndpoint(host, port, "");
+  CHECK(pumpUntil([] { return g_probeResult.has_value(); }));
+  CHECK(g_probeResult.has_value() && g_probeResult->connectionOk);
+  CHECK(g_probeResult.has_value() && !g_probeResult->connectionVersion.empty());
+  CHECK(g_probeResult.has_value() && g_probeResult->connectionHost == host &&
+        g_probeResult->connectionPort == port);
+
+  g_probeResult.reset();
+  worker.probeEndpoint("127.0.0.1", 1, "");
+  CHECK(pumpUntil([] { return g_probeResult.has_value(); }, 15000));
+  CHECK(g_probeResult.has_value() && !g_probeResult->connectionOk);
+  CHECK(g_probeResult.has_value() && !g_probeResult->connectionError.empty());
+
+  g_playback.reset();
+  worker.requestRefresh();
+  CHECK(pumpUntil([] { return g_playback.has_value() && g_playback->connected && !g_playback->mock; }));
+
+  // Repeat modes: each UI mode lands on the server as the expected
+  // (repeat, single) combination and reads back through status.
+  const auto checkRepeatMode = [&](int mode, bool repeat, int single) {
+    g_playback.reset();
+    worker.setRepeatMode(mode);
+    CHECK(pumpUntil([&] {
+      return g_playback.has_value() && g_playback->repeat == repeat && g_playback->single == single;
+    }));
+  };
+  checkRepeatMode(1, true, 0);  // repeat queue
+  checkRepeatMode(2, true, 1);  // repeat one
+  checkRepeatMode(3, false, 2); // stop after track (oneshot)
+  checkRepeatMode(0, false, 0); // off
 
   worker.stop();
   return testharness::report("mpd-playlists");

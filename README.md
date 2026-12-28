@@ -41,10 +41,10 @@ pattern: copy `lib/` verbatim and run `subdir('lib')`, see
 - Devices popup in the playback bar: toggle each MPD audio output
   independently. `httpd`/`shout` outputs are labeled "HTTP stream"
   with a stream-URL hint (see "Streaming with MPD" below).
-- Local stream playback: with a stream output enabled on the server,
-  Sirinia plays the server's HTTP stream on this machine via mpv
-  (Settings → Playback → "Play stream locally", default on) while
-  transport and queue stay on MPD.
+- Local stream playback (opt-in): with a stream output enabled on the
+  server and "Play stream locally" turned on (Settings → Playback,
+  off by default), Sirinia plays the server's HTTP stream on this
+  machine via mpv while transport and queue stay on MPD.
 - Keyboard: `Space` play/pause, `N` next, `P` previous, `Ctrl+K` global
   search, `Esc` back/clear filter (bindings are configurable in
   Settings). The sidebar is an icon-only rail whose width (48–160px)
@@ -106,8 +106,11 @@ and disabling it stops it for everyone.
 Enable the stream output in Sirinia's devices popup (or Settings →
 Playback) — it is labeled "HTTP stream" there. While it is enabled
 and MPD is connected, Sirinia plays the stream on this machine via
-mpv (Settings → Playback → "Play stream locally", on by default;
-requires `mpv` installed). Transport, queue and seek stay on MPD:
+mpv (Settings → Playback → "Play stream locally", off by default — opt-in).
+mpv is an **optional runtime dependency**: it is not needed to build
+or run Sirinia, and without it this one feature (local stream
+listening) is unavailable — everything else works unchanged.
+Transport, queue and seek stay on MPD:
 track changes ride the continuous stream, pause yields silence, and
 local audio lags the server position by the encoder buffer.
 
@@ -141,6 +144,9 @@ libglvnd freetype2 fontconfig cairo pango harfbuzz libxkbcommon glib2
 nlohmann-json stb libmpdclient librsvg libwebp libjxl`. The codec pack in
 `lib/` additionally uses Wuffs (vendored), librsvg, libwebp and libjxl —
 the same runtime stack the Noctalia shell uses for images.
+Optional runtime dependency (not a build dependency): `mpv`, used
+only to play an MPD server's HTTP stream locally (see "Listening
+locally" above); Sirinia builds and runs fully without it.
 
 ```sh
 meson setup build

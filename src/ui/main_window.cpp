@@ -47,18 +47,6 @@ namespace mpdplayer {
       return out;
     }
 
-    // UI repeat mode: 0 = off, 1 = repeat queue, 2 = repeat current
-    // track, 3 = stop after the current track (single oneshot).
-    int repeatModeOf(const PlaybackSnapshot& playback) {
-      if (playback.single == 2) {
-        return 3;
-      }
-      if (playback.single == 1) {
-        return 2;
-      }
-      return playback.repeat ? 1 : 0;
-    }
-
     std::string escapeMarkup(std::string_view text) {
       std::string out;
       out.reserve(text.size());
@@ -4931,11 +4919,11 @@ namespace mpdplayer {
       const bool mock = m_playback.mock || m_library.mock;
       std::string statusText;
       if (connected) {
-        statusText = m_playback.serverPort > 0
-            ? std::format("Connected to {}:{}", m_playback.serverHost, m_playback.serverPort)
-            : "Connected";
+        // The address itself is on the Server row below; keep this
+        // short so long host:port values never overflow the card.
+        statusText = "Connected";
       } else if (mock) {
-        statusText = "Mock library (no MPD server)";
+        statusText = "Mock library";
       } else if (!m_playback.error.empty()) {
         statusText = m_playback.error;
       } else if (!m_library.error.empty()) {
@@ -5151,12 +5139,18 @@ namespace mpdplayer {
         parent->addChild(std::move(label));
       };
       const auto valueControl = [&](const std::string& text) {
+        // maxWidth + ellipsize keep long values (addresses, URLs,
+        // errors) inside the 180px end column instead of overflowing
+        // past the card edge.
         return endControl(ui::label({
             .text = text,
             .fontSize = Style::fontSizeBody,
             .fontWeight = FontWeight::Medium,
             .color = colorSpecFromRole(ColorRole::OnSurface),
+            .maxWidth = 180.0F,
             .maxLines = 1,
+            .textAlign = TextAlign::End,
+            .ellipsize = TextEllipsize::End,
         }));
       };
       const auto toggleControl = [&](bool checked, const std::function<void(bool)>& onChange) {
@@ -5176,17 +5170,114 @@ namespace mpdplayer {
                 : "Default (localhost:6600) — not configured yet.";
         settingsRow(cardBody, "Status", connected ? "MPD server connection." : "", valueControl(statusText));
         settingsRow(cardBody, "Server", endpointSource, valueControl(shownServer));
-        settingsRow(cardBody, "Connection", "Host, port, password or Unix socket.",
-                    endControl(ui::button({
-                        .text = "Change connection…",
-                        .glyph = "server",
-                        .variant = ButtonVariant::Primary,
-                        .tooltip = "Open the connection setup dialog",
-                        .minHeight = Style::controlHeightSm,
-                        .styleRadius = Style::radiusMd,
-                        .onClick = [this] { openSetupDialog(false); },
-                        .configure = [](Button& button) { button.setTabStop(false); },
-                    })));
+        {
+          // Inline connection editor: one connection-string field
+          // (host:port or socket path) + password, with separate
+          // Test (non-destructive probe) and Apply (save + reconnect,
+          // enabled only for the exact values that just passed).
+          const bool testedNow = connectionCandidateTested();
+          const bool probeBusy = m_connProbeAwaiting || m_connApplyAwaiting;
+          std::string messageText;
+          bool messageIsError = false;
+          if (probeBusy || testedNow) {
+            messageText = m_connMessage;
+            messageIsError = m_connMessageIsError;
+          } else if (m_connTestedValid) {
+            messageText = "Connection changed — test again before applying.";
+          } else if (!m_connMessage.empty()) {
+            messageText = m_connMessage;
+            messageIsError = m_connMessageIsError;
+          }
+          auto block = ui::column({.align = FlexAlign::Stretch, .gap = Style::spaceXs, .paddingV = 2.0F});
+          Flex* blockRaw = static_cast<Flex*>(block.get());
+          block->addChild(ui::label({
+              .text = "Connection",
+              .fontSize = Style::fontSizeBody,
+              .fontWeight = FontWeight::SemiBold,
+              .color = colorSpecFromRole(ColorRole::OnSurface),
+              .maxLines = 1,
+          }));
+          block->addChild(ui::label({
+              .text = "One connection string: host:port, or a Unix socket path "
+                      "(empty = localhost:6600). Test it first, then Apply to switch.",
+              .fontSize = Style::fontSizeCaption,
+              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              .maxLines = 2,
+          }));
+          auto connectionRow = ui::row({.align = FlexAlign::Center, .gap = 8.0F});
+          connectionRow->addChild(ui::input({
+              .out = &m_connInput,
+              .value = m_connText,
+              .placeholder = "localhost:6600 — or /run/user/1000/mpd/socket",
+              .height = Style::controlHeight,
+              .flexGrow = 1.0F,
+              .onChange = [this](const std::string& text) { m_connText = text; },
+              .onSubmit = [this](const std::string& text) {
+                m_connText = text;
+                testConnectionCandidate();
+              },
+          }));
+          block->addChild(std::move(connectionRow));
+          auto passwordRow = ui::row({.align = FlexAlign::Center, .gap = 8.0F});
+          passwordRow->addChild(ui::input({
+              .out = &m_connPasswordInput,
+              .value = m_connPassword,
+              .placeholder = "Password (optional)",
+              .passwordMode = true,
+              .height = Style::controlHeight,
+              .flexGrow = 1.0F,
+              .onChange = [this](const std::string& text) { m_connPassword = text; },
+              .onSubmit = [this](const std::string& text) {
+                m_connPassword = text;
+                testConnectionCandidate();
+              },
+          }));
+          passwordRow->addChild(ui::button({
+              .text = m_connProbeAwaiting ? "Testing…" : "Test connection",
+              .glyph = "server",
+              .enabled = !probeBusy,
+              .tooltip = "Probe this address with a temporary connection — "
+                         "changes nothing yet",
+              .minHeight = Style::controlHeight,
+              .styleRadius = Style::radiusMd,
+              .onClick = [this] { testConnectionCandidate(); },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          passwordRow->addChild(ui::button({
+              .text = m_connApplyAwaiting ? "Connecting…" : "Apply",
+              .glyph = "check",
+              .enabled = testedNow && !probeBusy,
+              .variant = ButtonVariant::Primary,
+              .tooltip = testedNow ? "Save this connection and connect now"
+                                   : "Enabled after a successful test of the current values",
+              .minHeight = Style::controlHeight,
+              .styleRadius = Style::radiusMd,
+              .onClick = [this] { applyConnectionCandidate(); },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          block->addChild(std::move(passwordRow));
+          if (!messageText.empty()) {
+            block->addChild(ui::label({
+                .text = messageText,
+                .fontSize = Style::fontSizeCaption,
+                .fontWeight = FontWeight::Medium,
+                .color = colorSpecFromRole(messageIsError ? ColorRole::Error : ColorRole::Primary),
+                .maxLines = 2,
+            }));
+          }
+          if (m_mpdEndpoint.source == MpdEndpointSource::Environment) {
+            block->addChild(ui::label({
+                .text = "Note: MPD_HOST / MPD_PORT are set in your environment and override the "
+                        "saved value until they are unset.",
+                .fontSize = Style::fontSizeCaption,
+                .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                .maxLines = 2,
+            }));
+          }
+          registerSettingsRow(blockRaw, currentCard, currentPage,
+                              "MPD Connection host port password socket test apply connect");
+          cardBody->addChild(std::move(block));
+        }
         settingsRow(cardBody, "Stream port",
                     "Port of the server's httpd/shout output in its mpd.conf "
                     "(mpd.streamPort). Press Enter to save.",
@@ -5226,7 +5317,33 @@ namespace mpdplayer {
           settingsRow(cardBody, "HTTP stream URL",
                       "Built from the endpoint host plus the stream port/path above. "
                       "The server's mpd.conf decides the real listener — this is a hint, not discovery.",
-                      valueControl(streamUrlText));
+                      // Wider than the usual 180px value column (URLs
+                      // are long), still capped + ellipsized so it can
+                      // never overflow the card.
+                      ui::label({
+                          .text = streamUrlText,
+                          .fontSize = Style::fontSizeBody,
+                          .fontWeight = FontWeight::Medium,
+                          .color = colorSpecFromRole(ColorRole::OnSurface),
+                          .maxWidth = 300.0F,
+                          .maxLines = 1,
+                          .textAlign = TextAlign::End,
+                          .ellipsize = TextEllipsize::End,
+                      }));
+        }
+        {
+          // Health check for the streaming side: the external player
+          // that makes local HTTP-stream listening work at all.
+          const std::string mpvPath = mpvExecutablePath();
+          const bool mpvUnavailable = m_streamPlayer != nullptr && m_streamPlayer->unavailable();
+          const std::string mpvText = mpvUnavailable        ? "Unavailable (failed to start)"
+                                      : mpvPath.empty()     ? "Not installed"
+                                      : std::format("Installed — {}", mpvPath);
+          settingsRow(cardBody, "Local player (mpv)",
+                      "External player used to hear the HTTP stream on this machine "
+                      "(Settings → Playback → Play stream locally). Optional — Sirinia "
+                      "runs fully without it.",
+                      valueControl(mpvText));
         }
         if (!m_streamSettingsError.empty()) {
           settingsCaption(cardBody, m_streamSettingsError.c_str());
@@ -5240,7 +5357,7 @@ namespace mpdplayer {
                                                                 : "No database update run this session.";
         settingsRow(cardBody, "Database update", updateText,
                     endControl(ui::button({
-                        .text = "Rescan music library",
+                        .text = "Rescan library",
                         .glyph = "refresh",
                         .enabled = m_databaseUpdateState != DatabaseUpdateState::Running && (connected || mock),
                         .variant = ButtonVariant::Primary,
@@ -5271,7 +5388,14 @@ namespace mpdplayer {
           }
         }
         settingsRow(cardBody, "Play stream locally",
-                    "Play the server's HTTP stream (httpd output) on this machine via mpv",
+                    (mpvExecutablePath().empty()
+                         ? "Play the server's HTTP stream (httpd output) on this machine via mpv. "
+                           "Needs a stream output enabled on the server (devices popup above) — "
+                           "Sirinia never toggles server outputs automatically. "
+                           "Note: mpv is not installed on this machine, so this cannot play yet."
+                         : "Play the server's HTTP stream (httpd output) on this machine via mpv. "
+                           "Needs a stream output enabled on the server (devices popup above) — "
+                           "Sirinia never toggles server outputs automatically."),
                     toggleControl(m_localStreamPlayback,
                                   [this](bool value) { setLocalStreamPlaybackEnabled(value); }));
       }

@@ -84,6 +84,12 @@ namespace mpdplayer {
     enqueue(Job{.kind = JobKind::Reconnect, .uri = std::move(host), .name = std::move(password), .a = static_cast<int>(port)});
   }
 
+  void MpdWorker::probeEndpoint(std::string host, unsigned port, std::string password) {
+    // Job fields: uri = host, name = password, a = port.
+    enqueue(Job{.kind = JobKind::ProbeEndpoint, .uri = std::move(host), .name = std::move(password),
+                .a = static_cast<int>(port)});
+  }
+
   void MpdWorker::start() {
     if (m_running.load()) {
       return;
@@ -532,6 +538,30 @@ namespace mpdplayer {
         postLibrary();
         mockPostPlayback();
       }
+      return;
+    }
+
+    if (job.kind == JobKind::ProbeEndpoint) {
+      // Settings health check: throwaway connection (hello + password
+      // + status round-trip) against the candidate endpoint. The live
+      // session/endpoint/mock state are deliberately untouched, so a
+      // typo'd address cannot break the current connection.
+      WorkerUpdate result;
+      result.kind = WorkerUpdate::Kind::ConnectionProbeResult;
+      result.connectionHost = job.uri;
+      result.connectionPort = job.a > 0 ? static_cast<unsigned>(job.a) : 0;
+      MpdClient probeClient;
+      std::string probeError;
+      PlaybackSnapshot snapshot;
+      if (probeClient.connect(job.uri, result.connectionPort, job.name, 2500, probeError) &&
+          probeClient.fetchPlayback(snapshot, probeError)) {
+        result.connectionOk = true;
+        result.connectionVersion = snapshot.serverVersion;
+      } else {
+        result.connectionError = probeError.empty() ? "connection failed" : probeError;
+      }
+      probeClient.disconnect();
+      post(std::move(result));
       return;
     }
 
@@ -1017,6 +1047,7 @@ namespace mpdplayer {
       case JobKind::SyncPlaylists: // handled above
         break;
       case JobKind::Reconnect:
+      case JobKind::ProbeEndpoint:
         break; // handled above, never reaches the mock switch
       default:
         break;
@@ -1289,6 +1320,7 @@ namespace mpdplayer {
     case JobKind::FetchArtwork:
     case JobKind::SyncPlaylists: // handled above
     case JobKind::Reconnect:     // handled above
+    case JobKind::ProbeEndpoint: // handled above
       break;
     }
     if (!ok) {

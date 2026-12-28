@@ -41,6 +41,25 @@ namespace mpdplayer {
   [[nodiscard]] std::string displayMpdEndpoint(const std::string& host, unsigned port);
   [[nodiscard]] std::string displayMpdEndpoint(const MpdEndpoint& endpoint);
 
+  // Editable connection string for the Settings → MPD field: like the
+  // display form, but IPv6 hosts are bracketed (`[::1]:6600`) so they
+  // round-trip through parseMpdConnectionString unambiguously.
+  [[nodiscard]] std::string connectionStringForEndpoint(const MpdEndpoint& endpoint);
+
+  struct ConnectionStringParse {
+    MpdEndpoint endpoint;
+    std::string error;
+  };
+
+  // Parse one editable connection string: `host`, `host:port`,
+  // `[ipv6]` / `[ipv6]:port`, a bare IPv6 literal (default port), or a
+  // Unix socket path (`/...` or `@name`, port becomes 0). A missing
+  // port defaults to 6600, and an empty string falls back to the
+  // default `localhost:6600`. The password is not part of the string;
+  // callers attach it separately. On failure `error` explains why and
+  // `endpoint` is meaningless.
+  [[nodiscard]] ConnectionStringParse parseMpdConnectionString(std::string_view text);
+
   // HTTP streaming hints (Phase C): an `httpd`/`shout` output's real
   // listener (port, mount) is server configuration in `mpd.conf` and
   // cannot be read over the protocol, so the URL below is a hint built
@@ -57,6 +76,8 @@ namespace mpdplayer {
   // non-empty host part, and no whitespace anywhere. Callers trim first.
   [[nodiscard]] bool isValidStreamUrl(std::string_view url);
 
+  // First executable with this name on PATH (colon-separated), "" when absent.
+  [[nodiscard]] std::string findExecutableOnPath(const std::string& name, const std::string& pathEnv);
   // First executable named `mpd` on PATH (colon-separated), "" when absent.
   [[nodiscard]] std::string findMpdExecutable(const std::string& pathEnv);
   // Non-blocking TCP connect probe: true when something accepts a

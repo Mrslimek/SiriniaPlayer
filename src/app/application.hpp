@@ -50,6 +50,7 @@ class ToplevelSurface;
 
 namespace mpdplayer {
   class LocalStreamPlayer;
+  class WaylandClipboard;
 } // namespace mpdplayer
 
 namespace mpdplayer {
@@ -134,6 +135,17 @@ namespace mpdplayer {
     // (setting + connection + stream output enabled).
     void updateLocalStreamPlayback();
     void commitStreamPath(const std::string& text);
+    // Settings → MPD inline connection editor: sync fields from an
+    // endpoint, read the current candidate from the field texts,
+    // health-check it (Test), and save+reconnect (Apply, tested only).
+    void syncConnectionFields(const MpdEndpoint& endpoint);
+    [[nodiscard]] std::optional<MpdEndpoint> connectionCandidate(std::string& error) const;
+    [[nodiscard]] bool connectionCandidateTested() const;
+    void testConnectionCandidate();
+    void applyConnectionCandidate();
+    // Settings health check: mpv binary for local stream playback,
+    // "" when not found on PATH.
+    [[nodiscard]] std::string mpvExecutablePath() const;
     void openAlbumAt(std::size_t visibleIndex);
     void playTrackInContext(const Track& track, int position);
     void playLibraryTrack(const Track& track);
@@ -354,6 +366,9 @@ namespace mpdplayer {
     [[nodiscard]] bool matchesBinding(const KeyBinding& binding, const KeyboardEvent& event) const;
 
     WaylandConnection m_wayland;
+    // Wayland clipboard transport for lib Input fields (paste/cut/copy
+    // in text fields are no-ops without a TextClipboard provider).
+    std::unique_ptr<WaylandClipboard> m_clipboard;
     GlSharedContext m_glShared;
     RenderContext m_renderContext;
     AsyncTextureCache m_asyncTextures;
@@ -363,7 +378,7 @@ namespace mpdplayer {
     // Local playback of the server's HTTP stream via mpv (started
     // when a stream output is enabled and MPD is playing).
     std::unique_ptr<LocalStreamPlayer> m_streamPlayer;
-    bool m_localStreamPlayback = true;
+    bool m_localStreamPlayback = false; // opt-in; loaded from settings at startup
     NoctaliaPaletteWatcher m_paletteWatcher;
 
     std::unique_ptr<ToplevelSurface> m_surface;
@@ -620,6 +635,22 @@ namespace mpdplayer {
     Input* m_setupHostInput = nullptr;
     Input* m_setupPortInput = nullptr;
     Input* m_setupPasswordInput = nullptr;
+    // Settings → MPD inline connection editor (one connection-string
+    // field + password): Test probes the candidate on a throwaway
+    // connection; Apply (enabled only for the exact tested candidate)
+    // saves it and reconnects. Synced from the effective endpoint when
+    // Settings opens.
+    Input* m_connInput = nullptr;
+    Input* m_connPasswordInput = nullptr;
+    std::string m_connText;
+    std::string m_connPassword;
+    bool m_connProbeAwaiting = false;
+    bool m_connApplyAwaiting = false;
+    bool m_connTestedValid = false;
+    bool m_connMessageIsError = false;
+    std::string m_connMessage;
+    MpdEndpoint m_connTestedEndpoint;
+    MpdEndpoint m_connPendingEndpoint;
     Label* m_settingsNoResults = nullptr;
     ScrollView* m_settingsBodyScroll = nullptr;
     ScrollViewState m_artistsGridScrollState{};
