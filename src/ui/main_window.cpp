@@ -3376,10 +3376,17 @@ namespace mpdplayer {
       rail->addChild(ui::button({
           .glyph = "refresh",
           .variant = ButtonVariant::Ghost,
-          .tooltip = "Reconnect to the MPD server and reload the library",
+          .tooltip = m_backendKind == BackendKind::Local ? "Rescan the local music folder"
+                                                         : "Reconnect to the MPD server and reload the library",
           .minWidth = 36.0F,
           .minHeight = 36.0F,
-          .onClick = [this] { m_worker->requestLoad(); },
+          .onClick = [this] {
+            if (m_backendKind == BackendKind::Local) {
+              m_worker->startRescan();
+            } else {
+              m_worker->requestLoad();
+            }
+          },
           .configure = [](Button& button) { button.setTabStop(false); },
       }));
       addSidebarHandle(rail.get(), m_sidebarWidth);

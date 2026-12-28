@@ -44,6 +44,34 @@ namespace mpdplayer {
 
     constexpr Logger kLog("local-backend");
 
+    // TagLib 2 prints parse warnings (e.g. discarded TDAT frames in
+    // ID3v2.4 files) straight to stderr with no opt-out API. Silence
+    // fd 2 for the duration of TagLib parsing on this thread; the
+    // logger's file sink is unaffected.
+    struct StderrSilencer {
+      int savedFd = -1;
+      StderrSilencer() {
+        savedFd = ::dup(STDERR_FILENO);
+        if (savedFd >= 0) {
+          const int devnull = ::open("/dev/null", O_WRONLY);
+          if (devnull >= 0) {
+            ::dup2(devnull, STDERR_FILENO);
+            ::close(devnull);
+          }
+        }
+      }
+      ~StderrSilencer() { restore(); }
+      void restore() {
+        if (savedFd >= 0) {
+          ::dup2(savedFd, STDERR_FILENO);
+          ::close(savedFd);
+          savedFd = -1;
+        }
+      }
+      StderrSilencer(const StderrSilencer&) = delete;
+      StderrSilencer& operator=(const StderrSilencer&) = delete;
+    };
+
     std::string envOrEmpty(const char* name) {
       const char* value = std::getenv(name);
       return value != nullptr ? value : "";
@@ -134,6 +162,7 @@ namespace mpdplayer {
     // Embedded lyrics across formats: ID3v2 USLT frames, Vorbis
     // comment LYRICS field, MP4 ©lyr item, generic PropertyMap.
     std::string embeddedLyricsText(const TagLib::FileRef& ref) {
+      const StderrSilencer silence;
       if (ref.isNull() || ref.file() == nullptr || ref.file()->tag() == nullptr) {
         return {};
       }
@@ -177,6 +206,7 @@ namespace mpdplayer {
 
     // Embedded cover: FLAC/Vorbis Picture block, ID3v2 APIC, MP4 covr.
     std::vector<std::uint8_t> extractEmbeddedCover(const std::filesystem::path& file) {
+      const StderrSilencer silence;
       const TagLib::FileRef ref(file.c_str());
       if (ref.isNull() || ref.file() == nullptr || ref.file()->tag() == nullptr) {
         return {};
@@ -615,6 +645,7 @@ namespace mpdplayer {
   }
 
   void LocalBackend::scanLibrary() {
+    StderrSilencer silence;
     const std::filesystem::path root(configuredMusicDir());
     m_tracks.clear();
     m_albums.clear();
@@ -697,6 +728,7 @@ namespace mpdplayer {
     m_ready = true;
     m_error.clear();
     refreshPlaylistInfos();
+    silence.restore();
     kLog.info("local library scanned: {} tracks in {}", m_tracks.size(), root.string());
   }
 
@@ -1444,6 +1476,15 @@ namespace mpdplayer {
 
   void LocalBackend::execute(const Job& job) {
     if (job.kind == JobKind::Load) {
+      if (m_ready && m_connected) {
+        // Already scanned: Load just republishes snapshots. (The
+        // Application re-requests a load when our updatingDb flag
+        // clears after a scan; rescanning here would double the work.
+        // Explicit rescans go through StartRescan/Reconnect.)
+        postLibrary();
+        postPlayback();
+        return;
+      }
       m_updatingDb = true;
       postPlayback();
       scanLibrary();
