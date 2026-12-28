@@ -721,6 +721,11 @@ namespace mpdplayer {
     std::string m_lyricsUri;
     bool m_lyricsLoaded = false;
     std::vector<LyricLine> m_lyricsLines;
+    ScrollView* m_lyricsScrollView = nullptr;
+    ScrollViewState m_lyricsScrollState{};
+    std::vector<Button*> m_lyricButtons;
+    std::vector<double> m_lyricTimes;
+    int m_lyricHighlighted = -2;
     std::chrono::steady_clock::time_point m_playbackUpdatedAt{};
     Slider* m_progressBar = nullptr;
     Image* m_nowArtwork = nullptr;

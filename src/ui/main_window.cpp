@@ -4380,6 +4380,8 @@ namespace mpdplayer {
                     m_lyricsUri = track->uri;
                     m_lyricsLoaded = false;
                     m_lyricsLines.clear();
+                    m_lyricsScrollState = ScrollViewState{};
+                    m_lyricHighlighted = -2;
                     m_worker->fetchLyrics(*track);
                   }
                 }
@@ -4577,7 +4579,7 @@ namespace mpdplayer {
       content->addChild(std::move(hero));
 
       if (m_backendCapabilities.lyrics && m_lyricsOpen) {
-        auto lyricsPanel = ui::column({.align = FlexAlign::Stretch, .gap = 4.0F});
+        auto lyricsPanel = ui::column({.align = FlexAlign::Stretch, .gap = 4.0F, .flexGrow = 1.0F});
         lyricsPanel->addChild(sectionHeading("LYRICS"));
         const auto lyricsCaption = [](const char* text) {
           return ui::label({
@@ -4594,6 +4596,10 @@ namespace mpdplayer {
             m_lyricsUri = current->uri;
             m_lyricsLoaded = false;
             m_lyricsLines.clear();
+            m_lyricsScrollState = ScrollViewState{};
+            m_lyricButtons.clear();
+            m_lyricTimes.clear();
+            m_lyricHighlighted = -2;
             m_worker->fetchLyrics(*current);
           }
           if (!m_lyricsLoaded) {
@@ -4601,6 +4607,16 @@ namespace mpdplayer {
           } else if (m_lyricsLines.empty()) {
             lyricsPanel->addChild(lyricsCaption("No lyrics found."));
           } else {
+            m_lyricButtons.clear();
+            m_lyricTimes.clear();
+            m_lyricHighlighted = -2;
+            auto lyricsScroll = ui::scrollView({
+                .out = &m_lyricsScrollView,
+                .state = &m_lyricsScrollState,
+                .flexGrow = 1.0F,
+            });
+            Flex* linesBox = static_cast<Flex*>(
+                lyricsScroll->content()->addChild(ui::column({.align = FlexAlign::Stretch, .gap = 4.0F})));
             const double position = effectivePlaybackSeconds();
             int currentLine = -1;
             for (std::size_t i = 0; i < m_lyricsLines.size(); ++i) {
@@ -4614,7 +4630,9 @@ namespace mpdplayer {
               const LyricLine& line = m_lyricsLines[i];
               if (line.timeSeconds >= 0.0) {
                 const double seekTo = line.timeSeconds;
-                lyricsPanel->addChild(ui::button({
+                Button* lineButton = nullptr;
+                auto node = ui::button({
+                    .out = &lineButton,
                     .text = line.text.empty() ? std::string{"(instrumental)"} : line.text,
                     .fontSize = Style::fontSizeBody,
                     .selected = static_cast<int>(i) == currentLine,
@@ -4624,9 +4642,14 @@ namespace mpdplayer {
                     .minHeight = 28.0F,
                     .onClick = [this, seekTo] { m_worker->seekCurrent(seekTo); },
                     .configure = [](Button& button) { button.setTabStop(false); },
-                }));
+                });
+                linesBox->addChild(std::move(node));
+                if (lineButton != nullptr) {
+                  m_lyricButtons.push_back(lineButton);
+                  m_lyricTimes.push_back(line.timeSeconds);
+                }
               } else {
-                lyricsPanel->addChild(ui::label({
+                linesBox->addChild(ui::label({
                     .text = line.text,
                     .fontSize = Style::fontSizeBody,
                     .color = colorSpecFromRole(ColorRole::OnSurface),
@@ -4635,9 +4658,10 @@ namespace mpdplayer {
               }
             }
             if (m_lyricsLines.size() > shown) {
-              lyricsPanel->addChild(lyricsCaption(
+              linesBox->addChild(lyricsCaption(
                   std::format("+{} more lines", m_lyricsLines.size() - shown).c_str()));
             }
+            lyricsPanel->addChild(std::move(lyricsScroll));
           }
         }
         content->addChild(ui::separator({.orientation = SeparatorOrientation::HorizontalRule}));
@@ -4945,6 +4969,8 @@ namespace mpdplayer {
                 m_lyricsUri = m_playback.current->uri;
                 m_lyricsLoaded = false;
                 m_lyricsLines.clear();
+                m_lyricsScrollState = ScrollViewState{};
+                m_lyricHighlighted = -2;
                 m_worker->fetchLyrics(*m_playback.current);
               }
               requestRebuild();
@@ -6765,6 +6791,27 @@ namespace mpdplayer {
       m_lyricsButton->setSelected(m_lyricsOpen && m_page == Page::NowPlaying);
       m_lyricsButton->setTooltip(hasLyrics ? "Lyrics — show synchronized lyrics; click again to hide"
                                             : "No lyrics available for this track");
+    }
+    if (m_lyricsOpen && m_page == Page::NowPlaying && !m_lyricButtons.empty()) {
+      const double position = effectivePlaybackSeconds();
+      int currentLine = -1;
+      for (std::size_t i = 0; i < m_lyricTimes.size(); ++i) {
+        if (m_lyricTimes[i] <= position) {
+          currentLine = static_cast<int>(i);
+        }
+      }
+      if (currentLine != m_lyricHighlighted) {
+        m_lyricHighlighted = currentLine;
+        for (std::size_t i = 0; i < m_lyricButtons.size(); ++i) {
+          if (m_lyricButtons[i] != nullptr) {
+            m_lyricButtons[i]->setSelected(static_cast<int>(i) == currentLine);
+          }
+        }
+        if (currentLine >= 0 && m_lyricsScrollView != nullptr &&
+            static_cast<std::size_t>(currentLine) < m_lyricButtons.size()) {
+          m_lyricsScrollView->requestScrollIntoView(m_lyricButtons[static_cast<std::size_t>(currentLine)]);
+        }
+      }
     }
     if (m_outputsButton != nullptr) {
       m_outputsButton->setVisible(m_backendCapabilities.outputs);
