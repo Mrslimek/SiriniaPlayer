@@ -201,13 +201,18 @@ controls beyond MPRIS, optional tray.
 
 ## Phase 12. Audio and Quality of Life — Partial
 
-Done: volume (hover popup), audio-output management (Settings toggles
+Done: audio-output management (Settings toggles
 plus a click-toggle devices popup in the playback bar), format/duration
-info in track details. HTTP streaming: `httpd`/`shout` outputs are
-labeled as stream outputs with a configurable URL hint
-(`mpd.streamPort`/`mpd.streamPath`, Settings → MPD), the server-side
-`mpd.conf` setup is documented in the README, and stream URLs can be
-added/played from the Queue page.
+info in track details. HTTP streaming (merged 2026-12-28):
+`httpd`/`shout` outputs are labeled as stream outputs with a
+configurable URL hint (`mpd.streamPort`/`mpd.streamPath`,
+Settings → MPD), and local listening via mpv is opt-in
+(Settings → Playback → "Play stream locally", off by default; mpv
+is an optional runtime dependency). Sirinia never toggles server
+outputs automatically. The in-player volume button/popup was
+removed — loudness is delegated to per-app system mixing
+(PipeWire); MPRIS volume retained. Server setup is documented in
+[Features](FEATURES.md).
 
 Planned: filtering options beyond search (header sort menus on the
 browsing pages are done). Removed as out of

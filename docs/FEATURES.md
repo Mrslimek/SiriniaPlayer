@@ -44,10 +44,38 @@ both while playing).
   `Delete` to remove, `Alt+↑/↓` to move, two-step Clear, and
   undo/redo for move/delete/clear (`Ctrl+Z`/`Ctrl+Y`, rebindable).
 - **Playback bar** (persistent): artwork (opens track details),
-  transport + seek, repeat/shuffle/consume, volume hover popup,
+  transport + seek, repeat/shuffle/consume,
   audio-outputs popup (click-toggle devices list), Queue toggle.
+  There is no in-player volume control — loudness is per-app in the
+  system mixer (PipeWire); MPRIS volume still works.
 - Track rows show a playing/frozen equalizer on the artwork of the
   current track; tiles show it for the current album/entity.
+
+### HTTP streaming (MPD `httpd` output)
+
+MPD can serve its own playback as an HTTP stream: declare an
+`audio_output` of type `httpd` in `mpd.conf` **on the MPD machine**
+(e.g. encoder `flac`, port `8000`, a fixed `format`, several
+clients), restart `mpd`, then toggle it from Sirinia's devices
+popup. The port only opens when playback actually opens the output
+(lazy bind). Sirinia labels `httpd`/`shout` outputs "HTTP stream"
+and shows a stream-URL hint built from the endpoint host plus
+`mpd.streamPort`/`mpd.streamPath` (Settings → MPD; skipped for
+socket endpoints) — server configuration, not discovery.
+
+Local listening is opt-in (Settings → Playback → "Play stream
+locally", **off by default**): while a stream output is enabled on
+the server, Sirinia plays the stream on this machine via `mpv`
+while transport, queue and seek stay on MPD (track changes ride
+the continuous stream; local audio lags by the encoder buffer).
+`mpv` is an optional runtime dependency — not needed to build or
+run Sirinia; Settings shows its installed state. Sirinia never
+toggles server outputs automatically: the stream is a broadcast
+every listener (this machine, a phone, VLC) hears at once, and
+disabling the output stops it for everyone. Settings → MPD also
+edits the control connection inline (one connection-string field
+plus password; empty = `localhost:6600`) with a non-destructive
+Test probe and a separate Apply.
 
 ## Search
 

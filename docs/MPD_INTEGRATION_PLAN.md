@@ -163,29 +163,31 @@ Goal: the list of MPD server outputs one click from the transport.
 
 ## 4. Phase C — HTTP streaming integration
 
-> **Status (2026-12-27): implemented, uncommitted** (on
-> `feature/http-streaming`, base `ab710d4`). C1: stream outputs
-> (`httpd`/`shout`) are labeled "HTTP stream" in the devices popup
-> and Settings → Playback, with a URL hint built from the endpoint
-> host plus the new `mpd.streamPort` (default 8000) /
+> **Status (2026-12-28): implemented and merged to master.**
+> C1: stream outputs (`httpd`/`shout`) are labeled "HTTP stream" in
+> the devices popup and Settings → Playback, with a URL hint built
+> from the endpoint host plus `mpd.streamPort` (default 8000) /
 > `mpd.streamPath` (default `mpd.flac`) settings — editable in
 > Settings → MPD (Enter saves), skipped for socket endpoints; the
-> hint is documented as configuration, not discovery. C2: Queue →
-> "Add stream URL…" offers add-to-queue (append) and play-URL
-> (single-item PlayContext) through new prompt purposes with
-> http(s)/no-whitespace validation; mock parity is inherited from
-> the existing add/play jobs (unknown URIs skipped, no fake tracks).
-> Stream tracks report duration 0, which the bar/queue already
-> handle (progress 0, seek guarded). C3: `tests/sandbox-mpd.sh`
-> gained an env-gated httpd block (`MPD_SANDBOX_HTTPD=1`, flac,
-> port 18000); the gated test's streaming section (run with
-> `SIRINIA_TEST_HTTPD_PORT`) enables the output via the worker,
-> plays on loop, fetches 2,616 stream bytes and verifies the `fLaC`
-> magic, then plays the sandbox's own stream URL back through the
-> queue (duration/total 0) — 38 checks green against the sandbox,
-> plus an independent curl probe (76 KiB in 6 s, magic at offset 0).
-> Manual GUI click-through (popup toggle + audible second device)
-> is still pending user verification.
+> hint is documented as configuration, not discovery. Local
+> listening (the control-and-listen flow): with a stream output
+> enabled server-side and Settings → Playback → "Play stream
+> locally" on (opt-in, off by default; mpv is an optional runtime
+> dependency, spawned as a subprocess with IPC load-recovery),
+> Sirinia plays the server's stream on this machine while
+> transport/queue/seek stay on MPD. Sirinia never toggles server
+> outputs automatically; the stream is a broadcast all listeners
+> share, lagging by the encoder buffer. The earlier Queue →
+> "Add stream URL…" inbound UI was removed as irrelevant to this
+> flow (worker-level URL playback remains). Settings → MPD edits
+> the connection inline (one connection-string field + password;
+> empty = `localhost:6600`) with a non-destructive Test probe and
+> a separate Apply. The in-player volume button/popup was removed
+> — loudness is per-app in PipeWire (MPRIS volume retained).
+> C3: sandbox httpd support (`MPD_SANDBOX_HTTPD=1`, flac) plus the
+> gated suite (42 checks: stream byte fetch/`fLaC` magic, endpoint
+> probe, repeat-mode round trips) green against the sandbox, and
+> verified live against local and remote (MacBook LAN) servers.
 
 Two different directions, both "HTTP streaming"; keep them distinct
 in UI copy.
