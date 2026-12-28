@@ -1195,6 +1195,7 @@ namespace mpdplayer {
       if (m_streamPlayer != nullptr) {
         m_streamPlayer->tick();
       }
+      m_folderChooser.pump();
 
       Surface::drainPendingFrameWork();
       Surface::drainPendingRenders();

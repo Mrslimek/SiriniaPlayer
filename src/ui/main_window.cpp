@@ -5544,6 +5544,17 @@ namespace mpdplayer {
                           .ellipsize = TextEllipsize::End,
                       }));
         }
+        settingsRow(cardBody, "Play stream locally",
+                    (mpvExecutablePath().empty()
+                         ? "Play the server's HTTP stream (httpd output) on this machine via mpv. "
+                           "Needs a stream output enabled on the server (devices popup in the playback bar) — "
+                           "Sirinia never toggles server outputs automatically. "
+                           "Note: mpv is not installed on this machine, so this cannot play yet."
+                         : "Play the server's HTTP stream (httpd output) on this machine via mpv. "
+                           "Needs a stream output enabled on the server (devices popup in the playback bar) — "
+                           "Sirinia never toggles server outputs automatically."),
+                    toggleControl(m_localStreamPlayback,
+                                  [this](bool value) { setLocalStreamPlaybackEnabled(value); }));
         if (!m_streamSettingsError.empty()) {
           settingsCaption(cardBody, m_streamSettingsError.c_str());
         }
@@ -5552,24 +5563,41 @@ namespace mpdplayer {
       if (m_backendKind == BackendKind::Local) {
         Flex* cardBody = card("Local music");
         settingsRow(cardBody, "Music folder",
-                    "Folder scanned for audio files (empty = ~/Music). Press Enter to save and rescan.",
-                    endControl(ui::input({
+                    "Folder scanned for audio files (empty = ~/Music). Press Enter to save and rescan, "
+                    "or pick it with the system file browser.",
+                    ui::row({
+                        .gap = 8.0F,
+                        .width = 320.0F,
+                    },
+                    ui::input({
                         .out = &m_localDirInput,
                         .value = m_localDirText,
                         .placeholder = "~/Music",
-                        .width = 170.0F,
                         .height = Style::controlHeight,
+                        .flexGrow = 1.0F,
                         .onChange = [this](const std::string& entered) { m_localDirText = entered; },
                         .onSubmit = [this](const std::string& entered) { commitLocalMusicDir(entered); },
                         .submitOnFocusLoss = true,
+                    }),
+                    ui::button({
+                        .text = "Browse…",
+                        .glyph = "folder",
+                        .tooltip = "Choose the music folder with the system file browser",
+                        .minHeight = Style::controlHeight,
+                        .styleRadius = Style::radiusMd,
+                        .onClick = [this] {
+                          m_folderChooser.chooseDirectory(
+                              "Choose your music folder", m_localMusicDir, [this](const std::string& path) {
+                                if (!path.empty()) {
+                                  commitLocalMusicDir(path);
+                                }
+                              });
+                        },
+                        .configure = [](Button& button) { button.setTabStop(false); },
                     })));
         if (!m_localDirError.empty()) {
           settingsCaption(cardBody, m_localDirError.c_str());
         }
-        settingsRow(cardBody, "Volume",
-                    "Tracks play through mpv on this machine; loudness is per-app in your "
-                    "system mixer (PipeWire).",
-                    valueControl("mpv / PipeWire"));
       }
       if (m_backendKind == BackendKind::Mock) {
         Flex* cardBody = card("Demo library");
@@ -5595,37 +5623,6 @@ namespace mpdplayer {
                         .onClick = [this] { m_worker->startRescan(); },
                         .configure = [](Button& button) { button.setTabStop(false); },
                     })));
-      }
-
-      section("Playback", "volume");
-      if (m_backendCapabilities.outputs) {
-        Flex* cardBody = card("Audio outputs");
-        if (!m_audioOutputsLoaded) {
-          settingsRow(cardBody, "Audio outputs",
-                      m_audioOutputsError.empty() ? "Loading audio outputs…" : m_audioOutputsError.c_str(),
-                      valueControl(""));
-        } else if (m_audioOutputs.empty()) {
-          settingsRow(cardBody, "Audio outputs", "No audio outputs reported by the server.", valueControl(""));
-        } else {
-          for (const auto& output : m_audioOutputs) {
-            const std::string caption = outputPluginCaption(output.plugin);
-            settingsRow(cardBody, output.name.c_str(), caption.c_str(),
-                        toggleControl(output.enabled, [this, id = output.id](bool value) {
-                          m_worker->setOutputEnabled(id, value);
-                        }));
-          }
-        }
-        settingsRow(cardBody, "Play stream locally",
-                    (mpvExecutablePath().empty()
-                         ? "Play the server's HTTP stream (httpd output) on this machine via mpv. "
-                           "Needs a stream output enabled on the server (devices popup above) — "
-                           "Sirinia never toggles server outputs automatically. "
-                           "Note: mpv is not installed on this machine, so this cannot play yet."
-                         : "Play the server's HTTP stream (httpd output) on this machine via mpv. "
-                           "Needs a stream output enabled on the server (devices popup above) — "
-                           "Sirinia never toggles server outputs automatically."),
-                    toggleControl(m_localStreamPlayback,
-                                  [this](bool value) { setLocalStreamPlaybackEnabled(value); }));
       }
 
       section("Keybindings", "keyboard");

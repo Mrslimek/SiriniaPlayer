@@ -11,6 +11,7 @@
 #include "render/gl_shared_context.h"
 #include "render/render_context.h"
 #include "render/scene/input_dispatcher.h"
+#include "system/folder_chooser.hpp"
 #include "system/icon_resolver.hpp"
 #include "system/mpris_server.hpp"
 #include "ui/adapters.hpp"
@@ -408,6 +409,7 @@ namespace mpdplayer {
     // Local playback of the server's HTTP stream via mpv (started
     // when a stream output is enabled and MPD is playing).
     std::unique_ptr<LocalStreamPlayer> m_streamPlayer;
+    FolderChooser m_folderChooser;
     bool m_localStreamPlayback = false; // opt-in; loaded from settings at startup
     NoctaliaPaletteWatcher m_paletteWatcher;
 

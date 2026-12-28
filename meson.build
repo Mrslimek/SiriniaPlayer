@@ -25,6 +25,7 @@ threads_dep = dependency('threads')
 libcurl_dep = dependency('libcurl')
 nlohmann_json_dep = dependency('nlohmann_json')
 taglib_dep = dependency('taglib')
+gio_dep = dependency('gio-2.0')
 
 executable('sirinia',
   sources: files(
@@ -41,6 +42,7 @@ executable('sirinia',
     'src/system/icon_resolver.cpp',
     'src/system/wayland_clipboard.cpp',
     'src/system/local_stream_player.cpp',
+    'src/system/folder_chooser.cpp',
     'src/system/mpris_server.cpp',
     'src/theme/noctalia_palette.cpp',
     'src/metadata/artist_artwork.cpp',
@@ -53,6 +55,7 @@ executable('sirinia',
     libcurl_dep,
     nlohmann_json_dep,
     taglib_dep,
+    gio_dep,
   ],
   include_directories: include_directories('src'),
   cpp_args: [
