@@ -1331,12 +1331,20 @@ namespace mpdplayer {
             continue;
           }
           if (i >= texts.size()) {
+            // Fully leave layout: a zero-width but participating label
+            // still consumes flex gaps, shrinking the flex cells and
+            // shifting every later fixed column left of its header cell
+            // (Albums/Artists bind fewer than the six pooled labels).
             label->setText("");
             label->setFlexGrow(0.0F);
             label->setMinWidth(0.0F);
             label->setMaxWidth(0.0F);
+            label->setVisible(false);
+            label->setParticipatesInLayout(false);
             continue;
           }
+          label->setVisible(true);
+          label->setParticipatesInLayout(true);
           const std::string& text = texts[i];
           const bool isTitle = titleIndex.has_value() && i == *titleIndex;
           if (isTitle && !highlightQuery.empty()) {
