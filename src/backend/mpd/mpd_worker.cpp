@@ -82,7 +82,15 @@ namespace mpdplayer {
   void MpdWorker::setUpdateCallback(UpdateCallback callback) { m_onUpdate = std::move(callback); }
 
   BackendCapabilities MpdWorker::capabilities() const {
-    return BackendCapabilities{.playlists = true, .outputs = true, .folders = true, .rescan = true, .artwork = true};
+    return BackendCapabilities{.playlists = true,
+                               .outputs = true,
+                               .folders = true,
+                               .rescan = true,
+                               .artwork = true,
+                               .albums = true,
+                               .artists = true,
+                               .tracks = true,
+                               .search = true};
   }
 
   void MpdWorker::configureBackend(BackendConfig config) {
@@ -134,10 +142,16 @@ namespace mpdplayer {
     {
       std::scoped_lock lock(m_queueMutex);
       m_running.store(false);
+      // Drop queued work: the thread must not drain e.g. a backlog of
+      // artwork fetches before noticing the stop (join would hang).
+      m_jobs.clear();
     }
     m_queueCv.notify_all();
     m_endpointGeneration.fetch_add(1);
     interruptIdle();
+    // Wake a command blocked in a socket read (e.g. mpd_recv_binary
+    // mid-readpicture) so the join below returns promptly.
+    m_client.interrupt();
     m_idleCv.notify_all();
     if (m_thread.joinable()) {
       m_thread.join();
@@ -185,6 +199,29 @@ namespace mpdplayer {
 
   void MpdWorker::togglePause() { enqueue(Job{.kind = JobKind::Toggle}); }
   void MpdWorker::stopPlayback() { enqueue(Job{.kind = JobKind::Stop}); }
+
+  void MpdWorker::pauseForHandover() {
+    if (!m_running.load()) {
+      return;
+    }
+    {
+      std::scoped_lock lock(m_handoverMutex);
+      m_handoverAck = false;
+    }
+    {
+      // Priority: ahead of queued artwork/refresh work, so the pause
+      // lands promptly even with a fetch backlog behind the current job.
+      std::scoped_lock lock(m_queueMutex);
+      if (!m_running.load()) {
+        return;
+      }
+      m_jobs.push_front(Job{.kind = JobKind::PauseForHandover});
+    }
+    m_queueCv.notify_one();
+    std::unique_lock lock(m_handoverMutex);
+    (void)m_handoverCv.wait_for(lock, std::chrono::milliseconds(1500),
+                                [this] { return m_handoverAck; });
+  }
   void MpdWorker::setVolume(int volume) { enqueue(Job{.kind = JobKind::SetVolume, .a = volume}); }
   void MpdWorker::setShuffle(bool shuffle) { enqueue(Job{.kind = JobKind::SetRandom, .a = shuffle ? 1 : 0}); }
   void MpdWorker::setRepeatMode(int mode) { enqueue(Job{.kind = JobKind::SetRepeatMode, .a = mode}); }
@@ -492,6 +529,23 @@ namespace mpdplayer {
   void MpdWorker::execute(const Job& job) {
     std::string error;
 
+    if (job.kind == JobKind::PauseForHandover) {
+      // Pause only: server-side playback would otherwise keep sounding
+      // after this instance disconnects (handover to another source).
+      // Never connected / already errored: nothing audible to pause
+      // from this session — acknowledge immediately.
+      if (m_connected && m_client.connected() && !m_client.hasError()) {
+        std::string pauseError;
+        (void)m_client.setPaused(true, pauseError);
+      }
+      {
+        std::scoped_lock lock(m_handoverMutex);
+        m_handoverAck = true;
+      }
+      m_handoverCv.notify_all();
+      return;
+    }
+
     if (job.kind == JobKind::Load) {
       if (ensureRealConnection(error)) {
         postLibrary();
@@ -601,7 +655,7 @@ namespace mpdplayer {
       // picture command leaves a sticky server error on the connection, so
       // reconnect before falling through to the external-file lookup.
       bool ok = m_client.fetchEmbeddedArtwork(job.uri, bytes, error) && !bytes.empty();
-      if (!ok) {
+      if (!ok && m_running.load()) {
         std::string reconnectError;
         (void)ensureRealConnection(reconnectError);
         ok = m_client.fetchArtwork(job.uri, bytes, error) && !bytes.empty();
@@ -611,7 +665,7 @@ namespace mpdplayer {
         // through RealUri / the music directory.
         ok = readLocalArtwork(job.uri, job.realUri, bytes);
       }
-      if (m_client.hasError()) {
+      if (m_client.hasError() && m_running.load()) {
         // A failed albumart leaves a sticky server error on the connection;
         // reconnect now so later jobs start clean.
         std::string reconnectError;

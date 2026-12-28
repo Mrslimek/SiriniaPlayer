@@ -3169,6 +3169,7 @@ namespace mpdplayer {
     m_statusLabel = nullptr;
     m_errorLabel = nullptr;
     m_statsLabel = nullptr;
+    m_sourceButton = nullptr;
     if (!reuseBar) {
       m_nowTitle = nullptr;
       m_barArtistButton = nullptr;
@@ -3203,8 +3204,19 @@ namespace mpdplayer {
     m_setupHostInput = nullptr;
     m_setupPortInput = nullptr;
     m_setupPasswordInput = nullptr;
+    m_obLocalInput = nullptr;
+    m_obMpdHostInput = nullptr;
+    m_obMpdPortInput = nullptr;
+    m_obMpdPasswordInput = nullptr;
     m_promptInput = nullptr;
     m_npArtwork = nullptr;
+    // Lyric line buttons belong to the outgoing scene: drop the raw
+    // pointers before anything can rebuild without recreating them
+    // (e.g. track changed to one without lyrics while on the Lyrics
+    // page — syncPlaybackBar would dereference freed buttons).
+    m_lyricButtons.clear();
+    m_lyricTimes.clear();
+    m_lyricsScrollView = nullptr;
     m_npArtPlaceholder = nullptr;
     m_npArtKey.clear();
     m_npArtPath.clear();
@@ -3354,6 +3366,15 @@ namespace mpdplayer {
         }
         // Sources that cannot provide a section do not render it at
         // all (capabilities gating, e.g. no stored playlists/folders).
+        if (def.page == Page::Albums && !m_backendCapabilities.albums) {
+          continue;
+        }
+        if (def.page == Page::Artists && !m_backendCapabilities.artists) {
+          continue;
+        }
+        if (def.page == Page::Tracks && !m_backendCapabilities.tracks) {
+          continue;
+        }
         if (def.page == Page::Playlists && !m_backendCapabilities.playlists) {
           continue;
         }
@@ -3378,12 +3399,15 @@ namespace mpdplayer {
       rail->addChild(ui::button({
           .glyph = "refresh",
           .variant = ButtonVariant::Ghost,
-          .tooltip = m_backendKind == BackendKind::Local ? "Rescan the local music folder"
+          .tooltip = m_browseKind == BackendKind::Local ? "Rescan the local music folder"
                                                          : "Reconnect to the MPD server and reload the library",
           .minWidth = 36.0F,
           .minHeight = 36.0F,
           .onClick = [this] {
-            if (m_backendKind == BackendKind::Local) {
+            if (m_worker == nullptr) {
+              return;
+            }
+            if (m_browseKind == BackendKind::Local) {
               m_worker->startRescan();
             } else {
               m_worker->requestLoad();
@@ -3658,6 +3682,11 @@ namespace mpdplayer {
     // or Esc collapses back to the icon (setSearchExpanded).
     const auto searchRow = [this](const std::string& query, const char* placeholder,
                                   std::function<void(const std::string&)> onChange) {
+      if (!m_backendCapabilities.search) {
+        // Unsupported feature: no search field at all (the page and
+        // its empty state still render).
+        return ui::row({.align = FlexAlign::Center, .gap = 10.0F, .width = 0.0F});
+      }
       m_activeSearchQuery = &query;
       const bool expanded = m_searchExpanded || !query.empty();
       m_searchExpanded = expanded;
@@ -3709,6 +3738,31 @@ namespace mpdplayer {
       }));
       return row;
     };
+
+    if (configuredSources().size() > 1) {
+      const std::string sourceTooltip =
+          m_playbackKind == m_browseKind
+              ? std::format("Browsing source: {}. Click to switch source.", sourceName(m_browseKind))
+              : std::format("Browsing source: {} · Playing: {}. Click to switch the browsing source.",
+                            sourceName(m_browseKind), sourceName(m_playbackKind));
+      auto sourceRow = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End});
+      sourceRow->addChild(ui::button({
+          .out = &m_sourceButton,
+          .text = sourceName(m_browseKind),
+          .glyph = sourceGlyph(m_browseKind),
+          .variant = ButtonVariant::Ghost,
+          .tooltip = sourceTooltip,
+          .minHeight = Style::controlHeightSm,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this] {
+            if (m_sourceButton != nullptr) {
+              showSourceMenu(m_sourceButton, m_sourceButton->width(), m_sourceButton->height());
+            }
+          },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      content->addChild(std::move(sourceRow));
+    }
 
     switch (m_page) {
     case Page::Albums: {
@@ -3841,7 +3895,7 @@ namespace mpdplayer {
           .tooltip = "Play this album now, starting from the first track",
           .minHeight = Style::controlHeight,
           .styleRadius = Style::radiusMd,
-          .onClick = [this, uris] { clearQueueUndo(); m_worker->playContext(uris, 0); },
+          .onClick = [this, uris] { clearQueueUndo(); playBrowseContext(uris, 0); },
       }));
       info->addChild(std::move(actions));
       hero->addChild(std::move(info));
@@ -3908,7 +3962,7 @@ namespace mpdplayer {
             .onClick = [this, uris = std::move(playUris)] {
               if (!uris.empty()) {
                 clearQueueUndo();
-                m_worker->playContext(uris, 0);
+                playBrowseContext(uris, 0);
               }
             },
             .configure = [](Button& button) { button.setTabStop(false); },
@@ -3967,7 +4021,7 @@ namespace mpdplayer {
           .tooltip = "Play all tracks in this folder now",
           .minHeight = Style::controlHeightSm,
           .styleRadius = Style::radiusMd,
-          .onClick = [this] { clearQueueUndo(); m_worker->playFolder(m_folderPath); },
+          .onClick = [this] { clearQueueUndo(); playBrowseFolder(m_folderPath); },
       }));
       content->addChild(std::move(header));
       if (m_foldersViewMode == 2) {
@@ -4061,7 +4115,7 @@ namespace mpdplayer {
           .tooltip = "Play all tracks by this artist now",
           .minHeight = Style::controlHeightSm,
           .styleRadius = Style::radiusMd,
-          .onClick = [this, uris = artistUris] { clearQueueUndo(); m_worker->playContext(uris, 0); },
+          .onClick = [this, uris = artistUris] { clearQueueUndo(); playBrowseContext(uris, 0); },
       }));
       content->addChild(std::move(header));
 
@@ -4168,7 +4222,7 @@ namespace mpdplayer {
           .tooltip = "Play this playlist now",
           .minHeight = Style::controlHeightSm,
           .styleRadius = Style::radiusMd,
-          .onClick = [this] { clearQueueUndo(); m_worker->playPlaylist(m_selectedPlaylist); },
+          .onClick = [this] { clearQueueUndo(); playBrowsePlaylist(m_selectedPlaylist); },
       }));
       Flex* detailHeaderRaw = header.get();
       header->addChild(ui::button({
@@ -4592,7 +4646,9 @@ namespace mpdplayer {
         m_lyricButtons.clear();
         m_lyricTimes.clear();
         m_lyricHighlighted = -2;
-        m_worker->fetchLyrics(*current);
+        if (m_playbackWorker != nullptr) {
+          m_playbackWorker->fetchLyrics(*current);
+        }
       }
       if (!m_lyricsLoaded) {
         content->addChild(lyricsCaption("Loading lyrics…"));
@@ -4635,7 +4691,11 @@ namespace mpdplayer {
               .variant = ButtonVariant::Ghost,
               .tooltip = "Seek to this line",
               .minHeight = 28.0F,
-              .onClick = [this, seekTo] { m_worker->seekCurrent(seekTo); },
+              .onClick = [this, seekTo] {
+            if (m_playbackWorker != nullptr) {
+              m_playbackWorker->seekCurrent(seekTo);
+            }
+          },
               .configure = [](Button& button) { button.setTabStop(false); },
           });
           linesBox->addChild(std::move(node));
@@ -4822,7 +4882,11 @@ namespace mpdplayer {
               .configure = [](Button& button) { button.setTabStop(false); },
           });
         };
-        controls->addChild(transportButton("player-skip-back-filled", "Previous track — jump to the previous track in the queue", [this] { m_worker->playPrevious(); }));
+        controls->addChild(transportButton("player-skip-back-filled", "Previous track — jump to the previous track in the queue", [this] {
+          if (m_playbackWorker != nullptr) {
+            m_playbackWorker->playPrevious();
+          }
+        }));
         controls->addChild(ui::button({
             .out = &m_playPauseButton,
             .glyph = "player-play-filled",
@@ -4832,10 +4896,18 @@ namespace mpdplayer {
             .minWidth = 44.0F,
             .minHeight = 44.0F,
             .styleRadius = Style::radiusLg,
-            .onClick = [this] { m_worker->togglePause(); },
+            .onClick = [this] {
+              if (m_playbackWorker != nullptr) {
+                m_playbackWorker->togglePause();
+              }
+            },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
-        controls->addChild(transportButton("player-skip-forward-filled", "Next track — skip to the next track in the queue", [this] { m_worker->playNext(); }));
+        controls->addChild(transportButton("player-skip-forward-filled", "Next track — skip to the next track in the queue", [this] {
+          if (m_playbackWorker != nullptr) {
+            m_playbackWorker->playNext();
+          }
+        }));
         center->addChild(std::move(controls));
 
         double barTotal = m_playback.totalSeconds;
@@ -4871,7 +4943,9 @@ namespace mpdplayer {
             .tooltip = "Playback position — drag to seek within the current track",
             .onDragEnd = [this] {
               if (m_progressBar != nullptr && m_playback.totalSeconds > 0.0) {
-                m_worker->seekCurrent(m_playback.totalSeconds * (m_progressBar->value() / 1000.0));
+                if (m_playbackWorker != nullptr) {
+                  m_playbackWorker->seekCurrent(m_playback.totalSeconds * (m_progressBar->value() / 1000.0));
+                }
               }
             },
         }));
@@ -4902,7 +4976,11 @@ namespace mpdplayer {
             .tooltip = "Repeat — click to change the repeat mode",
             .minWidth = 36.0F,
             .minHeight = 36.0F,
-            .onClick = [this] { m_worker->setRepeatMode((repeatModeOf(m_playback) + 1) % 4); },
+            .onClick = [this] {
+              if (m_playbackWorker != nullptr) {
+                m_playbackWorker->setRepeatMode((repeatModeOf(m_playback) + 1) % 4);
+              }
+            },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
         rightZone->addChild(ui::button({
@@ -4912,7 +4990,11 @@ namespace mpdplayer {
             .tooltip = "Shuffle — play tracks in random order; click to toggle",
             .minWidth = 36.0F,
             .minHeight = 36.0F,
-            .onClick = [this] { m_worker->setShuffle(!m_playback.random); },
+            .onClick = [this] {
+              if (m_playbackWorker != nullptr) {
+                m_playbackWorker->setShuffle(!m_playback.random);
+              }
+            },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
         rightZone->addChild(ui::button({
@@ -4922,7 +5004,11 @@ namespace mpdplayer {
             .tooltip = "Consume — remove played tracks from the queue; click to toggle",
             .minWidth = 36.0F,
             .minHeight = 36.0F,
-            .onClick = [this] { m_worker->setConsume(m_playback.consume == 0); },
+            .onClick = [this] {
+              if (m_playbackWorker != nullptr) {
+                m_playbackWorker->setConsume(m_playback.consume == 0);
+              }
+            },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
         // No volume button: loudness is controlled per-app in the
@@ -5086,22 +5172,6 @@ namespace mpdplayer {
       }));
       panel->addChild(std::move(dialogHeader));
       panel->addChild(ui::separator({}));
-      const bool connected = m_playback.connected || m_library.connected;
-      const bool mock = m_playback.mock || m_library.mock;
-      std::string statusText;
-      if (connected) {
-        // The address itself is on the Server row below; keep this
-        // short so long host:port values never overflow the card.
-        statusText = "Connected";
-      } else if (mock) {
-        statusText = "Mock library";
-      } else if (!m_playback.error.empty()) {
-        statusText = m_playback.error;
-      } else if (!m_library.error.empty()) {
-        statusText = m_library.error;
-      } else {
-        statusText = "Not connected";
-      }
       const std::string serverText = m_playback.serverPort > 0
           ? std::format("{}:{}", m_playback.serverHost, m_playback.serverPort)
           : (m_playback.serverHost.empty() ? "—" : m_playback.serverHost);
@@ -5329,7 +5399,7 @@ namespace mpdplayer {
       };
 
       const MpdEndpoint& effectiveEndpoint = m_mpdEndpoint.endpoint;
-      const std::string shownServer = m_backendKind == BackendKind::Mpd && serverText != "—"
+      const std::string shownServer = m_browseKind == BackendKind::Mpd && serverText != "—"
           ? serverText
           : displayMpdEndpoint(effectiveEndpoint);
       const char* endpointSource = m_mpdEndpoint.source == MpdEndpointSource::Environment
@@ -5339,36 +5409,43 @@ namespace mpdplayer {
               : "Default (localhost:6600) — not configured yet.";
       section("Source", "server");
       {
-        Flex* cardBody = card("Library source");
+        Flex* cardBody = card("Music sources");
         const auto sourceRow = [&](BackendKind kind, const char* title, const std::string& subtitle,
                                    const char* glyph) {
-          const bool active = kind == m_backendKind;
-          settingsRow(cardBody, title, subtitle.c_str(),
-                      endControl(ui::button({
-                          .text = active ? "Active" : "Switch",
-                          .glyph = glyph,
-                          .enabled = !active,
-                          .variant = active ? ButtonVariant::Ghost : ButtonVariant::Primary,
-                          .tooltip = active
-                              ? "Current library source"
-                              : "Switch the whole library and playback to this source "
-                                "(current playback stops; sources are never merged)",
-                          .minHeight = Style::controlHeightSm,
-                          .styleRadius = Style::radiusMd,
-                          .onClick = [this, kind] { switchBackend(kind); },
-                          .configure = [](Button& button) { button.setTabStop(false); },
-                      })));
+          const std::string state = kind == m_browseKind     ? "Browsing"
+              : sourceConfigured(kind)                       ? "Configured"
+                                                             : "Not configured";
+          settingsRow(cardBody, title, subtitle.c_str(), valueControl(state));
+          (void)glyph;
         };
         sourceRow(BackendKind::Mpd, "MPD server",
                   std::format("{} — {}", shownServer, endpointSource), "server");
         sourceRow(BackendKind::Local, "Local music folder", m_localMusicDir, "folder");
-        sourceRow(BackendKind::Mock, "Mock demo library", "Built-in demo tracks (no server, no audio)", "music");
+        if (debugModeEnabled()) {
+          sourceRow(BackendKind::Mock, "Demo library", "Built-in demo tracks (no server, no audio)", "music");
+        }
+        settingsRow(
+            cardBody, "Setup wizard",
+            "Re-run first-run setup to enable/disable sources and set their connections.",
+            endControl(ui::button({
+                .text = "Open wizard",
+                .glyph = "server",
+                .tooltip = "Open the first-run setup wizard",
+                .minHeight = Style::controlHeightSm,
+                .styleRadius = Style::radiusMd,
+                .onClick = [this] { openOnboarding(); },
+                .configure = [](Button& button) { button.setTabStop(false); },
+            })));
+        settingsCaption(cardBody,
+                        "Switch the browsing source with the selector at the top right of the library. "
+                        "Each source keeps its own catalog; playback continues from its own source until "
+                        "you play something from the browsed one.");
         {
           // Health check for the external player: it makes local
           // HTTP-stream listening (MPD source) and all local-file
           // playback (Local source) work at all.
           const std::string mpvPath = mpvExecutablePath();
-          const bool mpvUnavailable = m_backendKind == BackendKind::Mpd && m_streamPlayer != nullptr &&
+          const bool mpvUnavailable = m_browseKind == BackendKind::Mpd && m_streamPlayer != nullptr &&
               m_streamPlayer->unavailable();
           const std::string mpvText = mpvUnavailable        ? "Unavailable (failed to start)"
                                       : mpvPath.empty()     ? "Not installed"
@@ -5379,9 +5456,17 @@ namespace mpdplayer {
                       valueControl(mpvText));
         }
       }
-      if (m_backendKind == BackendKind::Mpd) {
+      {
         Flex* cardBody = card("MPD");
-        settingsRow(cardBody, "Status", connected ? "MPD server connection." : "", valueControl(statusText));
+        const bool mpdConnected = m_playbackKind == BackendKind::Mpd
+            ? m_playback.connected
+            : (m_browseKind == BackendKind::Mpd && m_library.connected);
+        const std::string mpdStatusText = mpdConnected        ? "Connected"
+            : !sourceConfigured(BackendKind::Mpd)             ? "Not configured"
+            : m_playbackKind == BackendKind::Mpd && !m_playback.error.empty() ? m_playback.error
+            : m_browseKind == BackendKind::Mpd && !m_library.error.empty()    ? m_library.error
+                                                                              : "Not connected";
+        settingsRow(cardBody, "Status", mpdConnected ? "MPD server connection." : "", valueControl(mpdStatusText));
         settingsRow(cardBody, "Server", endpointSource, valueControl(shownServer));
         {
           // Inline connection editor: one connection-string field
@@ -5560,7 +5645,7 @@ namespace mpdplayer {
         }
         settingsRow(cardBody, "MPD version", "", valueControl(versionText));
       }
-      if (m_backendKind == BackendKind::Local) {
+      {
         Flex* cardBody = card("Local music");
         settingsRow(cardBody, "Music folder",
                     "Folder scanned for audio files (empty = ~/Music). Press Enter to save and rescan, "
@@ -5599,12 +5684,6 @@ namespace mpdplayer {
           settingsCaption(cardBody, m_localDirError.c_str());
         }
       }
-      if (m_backendKind == BackendKind::Mock) {
-        Flex* cardBody = card("Demo library");
-        settingsRow(cardBody, "Mock library",
-                    "Fixed demo tracks with a simulated queue. No server and no audio output.",
-                    valueControl("Demo"));
-      }
       {
         Flex* cardBody = card("Music library");
         const char* updateText = m_databaseUpdateState == DatabaseUpdateState::Running ? "Updating music database…"
@@ -5614,13 +5693,17 @@ namespace mpdplayer {
                     endControl(ui::button({
                         .text = "Rescan library",
                         .glyph = "refresh",
-                        .enabled = m_databaseUpdateState != DatabaseUpdateState::Running && (connected || mock) &&
-                            m_backendCapabilities.rescan,
+                        .enabled = m_databaseUpdateState != DatabaseUpdateState::Running &&
+                            (m_library.connected || m_library.mock) && m_backendCapabilities.rescan,
                         .variant = ButtonVariant::Primary,
                         .tooltip = "Rescan music library — re-read the active source's music files",
                         .minHeight = Style::controlHeightSm,
                         .styleRadius = Style::radiusMd,
-                        .onClick = [this] { m_worker->startRescan(); },
+                        .onClick = [this] {
+                          if (m_worker != nullptr) {
+                            m_worker->startRescan();
+                          }
+                        },
                         .configure = [](Button& button) { button.setTabStop(false); },
                     })));
       }
@@ -5959,6 +6042,328 @@ namespace mpdplayer {
       overlayAreaRaw->layout(*m_renderer);
     }
 
+    if (m_onboardingOpen) {
+      // First-run wizard: welcome toggles -> Local folder -> MPD
+      // connection (tested) -> summary. Each integration is
+      // skippable; Finish/dismiss saves only validated choices.
+      const float panelWidth = std::min(560.0F, std::max(320.0F, w - 80.0F));
+      const float innerWidth = panelWidth - 2.0F * Style::spaceLg;
+      const char* stepTitles[] = {"Welcome to Sirinia", "Local music library", "MPD server", "You're all set"};
+      auto overlay = ui::column({
+          .align = FlexAlign::Center,
+          .justify = FlexJustify::Center,
+          .fill = scaleAlpha(colorSpecFromRole(ColorRole::Scrim), 0.45F),
+          .width = w,
+          .height = h,
+      });
+      auto panel = ui::column({
+          .align = FlexAlign::Stretch,
+          .gap = Style::spaceMd,
+          .fill = colorSpecFromRole(ColorRole::Surface),
+          .width = panelWidth,
+          .configure = [](Flex& flex) {
+            flex.setPadding(Style::spaceLg, Style::spaceLg, Style::spaceLg, Style::spaceLg);
+            flex.setRadius(Style::radiusLg);
+            flex.setBorder(colorSpecFromRole(ColorRole::OutlineVariant), Style::borderWidth);
+          },
+      });
+      auto header = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+      header->addChild(ui::glyph({
+          .glyph = "music",
+          .glyphSize = Style::fontSizeTitle,
+          .color = colorSpecFromRole(ColorRole::Primary),
+      }));
+      header->addChild(ui::label({
+          .text = stepTitles[m_obStep],
+          .fontSize = Style::fontSizeTitle,
+          .fontWeight = FontWeight::SemiBold,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .maxLines = 1,
+          .flexGrow = 1.0F,
+          .configure = [](Label& label) { label.setUseMarkup(false); },
+      }));
+      header->addChild(ui::label({
+          .text = std::format("Step {} of 4", m_obStep + 1),
+          .fontSize = Style::fontSizeCaption,
+          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+          .maxLines = 1,
+      }));
+      panel->addChild(std::move(header));
+
+      const auto captionLabel = [](const std::string& text) {
+        return ui::label({
+            .text = text,
+            .fontSize = Style::fontSizeBody,
+            .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+        });
+      };
+      const auto fieldLabel = [](const char* text) {
+        return ui::label({
+            .text = text,
+            .fontSize = Style::fontSizeBody,
+            .fontWeight = FontWeight::Medium,
+            .color = colorSpecFromRole(ColorRole::OnSurface),
+            .maxLines = 1,
+        });
+      };
+      const auto navButton = [](const char* text, const char* glyph, bool primary, bool enabled,
+                                std::function<void()> onClick) {
+        return ui::button({
+            .text = text,
+            .glyph = glyph,
+            .enabled = enabled,
+            .variant = primary ? ButtonVariant::Primary : ButtonVariant::Ghost,
+            .minHeight = Style::controlHeight,
+            .styleRadius = Style::radiusMd,
+            .onClick = std::move(onClick),
+            .configure = [](Button& button) { button.setTabStop(false); },
+        });
+      };
+      const auto buttonsRow = [&panel](std::unique_ptr<Flex> row) { panel->addChild(std::move(row)); };
+      (void)buttonsRow;
+
+      if (m_obStep == 0) {
+        panel->addChild(captionLabel(
+            "Sirinia keeps each music source separate — switch between them with the selector at the "
+            "top right of the library, and playback keeps playing while you browse another source. "
+            "Pick what to set up now; anything can be changed later in Settings → Source."));
+        const auto toggleRow = [&panel, this](const char* glyph, const char* title, const char* caption,
+                                              bool checked, const std::function<void(bool)>& onChange) {
+          auto row = ui::row({.align = FlexAlign::Center, .gap = Style::spaceMd});
+          row->addChild(ui::glyph({
+              .glyph = glyph,
+              .glyphSize = Style::fontSizeTitle,
+              .color = colorSpecFromRole(ColorRole::Primary),
+          }));
+          row->addChild(ui::column(
+              {.align = FlexAlign::Stretch, .gap = Style::spaceXs, .flexGrow = 1.0F},
+              ui::label({
+                  .text = title,
+                  .fontSize = Style::fontSizeBody,
+                  .fontWeight = FontWeight::SemiBold,
+                  .color = colorSpecFromRole(ColorRole::OnSurface),
+                  .maxLines = 1,
+              }),
+              ui::label({
+                  .text = caption,
+                  .fontSize = Style::fontSizeCaption,
+                  .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                  .maxLines = 2,
+              })));
+          row->addChild(ui::toggle({.checkedImmediate = checked, .onChange = onChange}));
+          panel->addChild(std::move(row));
+        };
+        toggleRow("folder", "Local music library",
+                  "Scan a folder on this computer (default ~/Music). Local playback uses the mpv player.",
+                  m_obEnableLocal, [this](bool value) {
+                    m_obEnableLocal = value;
+                    requestRebuild();
+                  });
+        toggleRow("server", "MPD server",
+                  "Connect to an MPD server here or on another machine — its library, playlists and outputs.",
+                  m_obEnableMpd, [this](bool value) {
+                    m_obEnableMpd = value;
+                    requestRebuild();
+                  });
+        panel->addChild(captionLabel(
+            debugModeEnabled()
+                ? "Neither? In debug mode the built-in demo library is available as a fallback — "
+                  "setup can be re-run any time from Settings → Source."
+                : "Neither? Finish anyway and configure a source later in Settings → Source — "
+                  "Sirinia will start on the default MPD connection (localhost:6600)."));
+        auto buttons = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+        buttons->addChild(navButton("Skip setup", "x", false, true, [this] { finishOnboarding(); }));
+        buttons->addChild(ui::box({.height = 1.0F, .flexGrow = 1.0F}));
+        buttons->addChild(navButton("Continue", "chevron-right", true, true,
+                                    [this] { onboardingContinueFromWelcome(); }));
+        panel->addChild(std::move(buttons));
+      } else if (m_obStep == 1) {
+        panel->addChild(captionLabel(
+            "Choose the folder Sirinia scans for audio files. Subfolders become collections, and "
+            "playlists are stored as standard .m3u files next to the library data."));
+        panel->addChild(std::move(fieldLabel("Music folder")));
+        const float browseWidth = 110.0F;
+        auto folderRow = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+        folderRow->addChild(ui::input({
+            .out = &m_obLocalInput,
+            .value = m_obLocalDir,
+            .placeholder = "~/Music",
+            .height = Style::controlHeight,
+            .flexGrow = 1.0F,
+            .onChange = [this](const std::string& text) {
+              m_obLocalDir = text;
+              m_obLocalValidated = false;
+            },
+            .onSubmit = [this](const std::string&) { onboardingContinueFromLocal(); },
+        }));
+        folderRow->addChild(ui::button({
+            .text = "Browse…",
+            .glyph = "folder",
+            .tooltip = "Choose the music folder with the system file browser",
+            .minHeight = Style::controlHeight,
+            .styleRadius = Style::radiusMd,
+            .width = browseWidth,
+            .onClick = [this] {
+              m_folderChooser.chooseDirectory("Choose your music folder", m_obLocalDir,
+                                              [this](const std::string& path) {
+                                                if (!path.empty()) {
+                                                  m_obLocalDir = path;
+                                                  m_obLocalValidated = false;
+                                                  m_obLocalError.clear();
+                                                  requestRebuild();
+                                                }
+                                              });
+            },
+            .configure = [](Button& button) { button.setTabStop(false); },
+        }));
+        panel->addChild(std::move(folderRow));
+        if (!m_obLocalError.empty()) {
+          panel->addChild(ui::label({
+              .text = m_obLocalError,
+              .fontSize = Style::fontSizeBody,
+              .fontWeight = FontWeight::Medium,
+              .color = colorSpecFromRole(ColorRole::Error),
+              .maxLines = 2,
+          }));
+        }
+        auto buttons = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+        buttons->addChild(navButton("Back", "chevron-left", false, true, [this] { onboardingBack(); }));
+        buttons->addChild(navButton("Skip local", "x", false, true, [this] { onboardingSkipLocal(); }));
+        buttons->addChild(ui::box({.height = 1.0F, .flexGrow = 1.0F}));
+        buttons->addChild(navButton("Continue", "chevron-right", true, true,
+                                    [this] { onboardingContinueFromLocal(); }));
+        panel->addChild(std::move(buttons));
+      } else if (m_obStep == 2) {
+        panel->addChild(captionLabel(
+            m_setupProbe.tcpResponds
+                ? "MPD answered on localhost:6600 — press Test connection, then Continue."
+                : m_setupProbe.installed
+                    ? "MPD is installed on this computer but nothing answered on localhost:6600 yet. "
+                      "Start it (mpd) or enter another server below."
+                    : "No local MPD found — Sirinia can still connect to a server on another machine. "
+                      "Enter its host name or IP address below."));
+        panel->addChild(std::move(fieldLabel("Host")));
+        panel->addChild(ui::input({
+            .out = &m_obMpdHostInput,
+            .value = m_obMpdHost,
+            .placeholder = "localhost — or a socket path like /run/user/1000/mpd/socket",
+            .width = innerWidth,
+            .height = Style::controlHeight,
+            .onChange = [this](const std::string& text) { m_obMpdHost = text; },
+            .onSubmit = [this](const std::string&) { testOnboardingMpd(); },
+        }));
+        auto portPasswordRow = ui::row({.align = FlexAlign::Start, .gap = Style::spaceMd});
+        auto portColumn = ui::column({.align = FlexAlign::Stretch, .gap = Style::spaceXs});
+        portColumn->addChild(std::move(fieldLabel("Port")));
+        portColumn->addChild(ui::input({
+            .out = &m_obMpdPortInput,
+            .value = m_obMpdPortText,
+            .placeholder = "6600",
+            .width = 150.0F,
+            .height = Style::controlHeight,
+            .onChange = [this](const std::string& text) { m_obMpdPortText = text; },
+            .onSubmit = [this](const std::string&) { testOnboardingMpd(); },
+        }));
+        portPasswordRow->addChild(std::move(portColumn));
+        auto passwordColumn = ui::column({.align = FlexAlign::Stretch, .gap = Style::spaceXs, .flexGrow = 1.0F});
+        passwordColumn->addChild(std::move(fieldLabel("Password (optional)")));
+        passwordColumn->addChild(ui::input({
+            .out = &m_obMpdPasswordInput,
+            .value = m_obMpdPassword,
+            .placeholder = "Leave empty if your server has none",
+            .passwordMode = true,
+            .width = std::max(120.0F, innerWidth - 150.0F - Style::spaceMd),
+            .height = Style::controlHeight,
+            .onChange = [this](const std::string& text) { m_obMpdPassword = text; },
+            .onSubmit = [this](const std::string&) { testOnboardingMpd(); },
+        }));
+        portPasswordRow->addChild(std::move(passwordColumn));
+        panel->addChild(std::move(portPasswordRow));
+        if (!m_obMpdMessage.empty()) {
+          panel->addChild(ui::label({
+              .text = m_obMpdMessage,
+              .fontSize = Style::fontSizeBody,
+              .fontWeight = FontWeight::Medium,
+              .color = colorSpecFromRole(m_obMpdMessageIsError ? ColorRole::Error : ColorRole::Primary),
+              .maxLines = 3,
+          }));
+        }
+        if (m_mpdEndpoint.source == MpdEndpointSource::Environment) {
+          panel->addChild(captionLabel(
+              "Note: MPD_HOST / MPD_PORT are set in your environment and override the saved values "
+              "until they are unset."));
+        }
+        auto buttons = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+        buttons->addChild(navButton("Back", "chevron-left", false, true, [this] { onboardingBack(); }));
+        buttons->addChild(navButton("Skip MPD", "x", false, true, [this] { onboardingSkipMpd(); }));
+        buttons->addChild(ui::box({.height = 1.0F, .flexGrow = 1.0F}));
+        buttons->addChild(navButton(m_obProbeAwaiting ? "Testing…" : "Test connection", "server", false,
+                                    !m_obProbeAwaiting, [this] { testOnboardingMpd(); }));
+        buttons->addChild(navButton("Continue", "chevron-right", true, onboardingMpdTested(),
+                                    [this] { onboardingContinueFromMpd(); }));
+        panel->addChild(std::move(buttons));
+      } else {
+        const bool useLocal = m_obEnableLocal && m_obLocalValidated;
+        const bool useMpd = m_obEnableMpd && (onboardingMpdTested() || m_obMpdWasConfigured);
+        std::string mpdText = "Not configured";
+        if (useMpd) {
+          std::string error;
+          if (const auto candidate = onboardingMpdCandidate(error)) {
+            mpdText = displayMpdEndpoint(*candidate);
+          }
+        }
+        const auto summaryRow = [&panel](const char* title, const std::string& value) {
+          auto row = ui::row({.align = FlexAlign::Center, .gap = Style::spaceMd});
+          row->addChild(ui::label({
+              .text = title,
+              .fontSize = Style::fontSizeBody,
+              .fontWeight = FontWeight::SemiBold,
+              .color = colorSpecFromRole(ColorRole::OnSurface),
+              .width = 150.0F,
+              .maxLines = 1,
+          }));
+          row->addChild(ui::label({
+              .text = value,
+              .fontSize = Style::fontSizeBody,
+              .fontWeight = FontWeight::Medium,
+              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              .maxLines = 2,
+              .flexGrow = 1.0F,
+          }));
+          panel->addChild(std::move(row));
+        };
+        summaryRow("Local Library", useLocal ? m_obLocalDir : std::string{"Not configured"});
+        summaryRow("MPD server",
+                   (!useMpd && !debugModeEnabled()) ? std::string{"Not configured — starts on the default connection"}
+                                                    : mpdText);
+        if (debugModeEnabled()) {
+          summaryRow("Demo library", "Available in debug mode");
+        }
+        summaryRow("Starts browsing",
+                   useLocal ? "Local Library" : (useMpd || !debugModeEnabled() ? "MPD server" : "Demo library"));
+        panel->addChild(captionLabel(
+            "Switch sources any time with the selector at the top right of the library; configure "
+            "connections later in Settings → Source. Playback keeps its source while you browse another."));
+        auto buttons = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
+        buttons->addChild(navButton("Back", "chevron-left", false, true, [this] { onboardingBack(); }));
+        buttons->addChild(ui::box({.height = 1.0F, .flexGrow = 1.0F}));
+        buttons->addChild(navButton("Finish", "check", true, true, [this] { finishOnboarding(); }));
+        panel->addChild(std::move(buttons));
+      }
+
+      overlay->addChild(std::move(panel));
+      auto overlayArea = ui::inputArea({
+          .width = w,
+          .height = h,
+          .onClick = [this](const InputArea::PointerData&) { finishOnboarding(); },
+          .configure = [](InputArea& area) { area.setTabStop(false); },
+      });
+      InputArea* overlayAreaRaw = overlayArea.get();
+      overlayAreaRaw->addChild(std::move(overlay));
+      m_sceneRoot->addChild(std::move(overlayArea));
+      overlayAreaRaw->layout(*m_renderer);
+    }
+
     if (m_promptOpen) {
       // Name prompt / destructive confirm modal (playlist create,
       // rename, save-as, delete/clear/replace confirms). Topmost
@@ -6095,11 +6500,25 @@ namespace mpdplayer {
         m_inputDispatcher.setFocus(m_setupHostInput->inputArea());
       }
     }
+    if (m_onboardingOpen) {
+      m_onboardingJustOpened = false;
+      if (m_obStep == 1 && m_obLocalInput != nullptr) {
+        m_inputDispatcher.setFocus(m_obLocalInput->inputArea());
+      } else if (m_obStep == 2 && m_obMpdHostInput != nullptr) {
+        m_inputDispatcher.setFocus(m_obMpdHostInput->inputArea());
+      }
+    }
     if (m_promptOpen && m_promptJustOpened) {
       m_promptJustOpened = false;
       if (m_promptInput != nullptr) {
         m_inputDispatcher.setFocus(m_promptInput->inputArea());
       }
+    }
+    if (m_testSourceMenu && m_sourceButton != nullptr && !m_menuVisible && !m_onboardingOpen) {
+      // Debug aid (MPDPLAYER_TEST_SOURCE_MENU): open the source menu
+      // once after the first scene build for screenshot verification.
+      m_testSourceMenu = false;
+      showSourceMenu(m_sourceButton, m_sourceButton->width(), m_sourceButton->height());
     }
     if (m_testOutputsPopup && m_outputsButton != nullptr && !m_outputsPopupVisible) {
       // Debug aid (MPDPLAYER_TEST_OUTPUTS_POPUP): open once after the
@@ -6364,7 +6783,11 @@ namespace mpdplayer {
         row->addChild(ui::toggle({
             .out = &toggleRaw,
             .checkedImmediate = output.enabled,
-            .onChange = [this, outputId](bool value) { m_worker->setOutputEnabled(outputId, value); },
+            .onChange = [this, outputId](bool value) {
+              if (m_playbackWorker != nullptr) {
+                m_playbackWorker->setOutputEnabled(outputId, value);
+              }
+            },
         }));
         if (toggleRaw != nullptr) {
           m_outputsPopupToggles.emplace_back(output.id, toggleRaw);
@@ -6411,8 +6834,8 @@ namespace mpdplayer {
     if (m_outputsButton != nullptr) {
       m_outputsButton->setSelected(true);
     }
-    if (requestLoad) {
-      m_worker->loadOutputs();
+    if (requestLoad && m_playbackWorker != nullptr) {
+      m_playbackWorker->loadOutputs();
     }
     requestLayout();
   }
@@ -6757,7 +7180,7 @@ namespace mpdplayer {
       m_queueButton->setSelected(m_page == Page::Queue);
     }
     if (m_lyricsButton != nullptr) {
-      m_lyricsButton->setVisible(m_backendCapabilities.lyrics);
+      m_lyricsButton->setVisible(m_playbackCapabilities.lyrics);
       const bool hasLyrics = current != nullptr && current->hasLyrics;
       m_lyricsButton->setEnabled(hasLyrics);
       m_lyricsButton->setSelected(m_page == Page::Lyrics);

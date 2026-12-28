@@ -46,6 +46,8 @@ namespace mpdplayer {
     // Play/pause toggle; from the stopped state this starts playback.
     bool togglePause(std::string& error);
     bool stop(std::string& error);
+    // Set paused state explicitly (unlike the toggle).
+    bool setPaused(bool paused, std::string& error);
     bool setVolume(int volume, std::string& error);
     bool setRandom(bool random, std::string& error);
     // mode: 0 = off, 1 = repeat queue, 2 = repeat current track,
@@ -86,6 +88,9 @@ namespace mpdplayer {
     // Event mask, or 0 on error/interrupt. Blocks until MPD answers.
     [[nodiscard]] unsigned recvIdle();
     [[nodiscard]] int socketFd() const;
+    // Wake a recv blocked on this connection (worker stop): shutdown
+    // makes the pending read fail immediately instead of hanging join.
+    void interrupt();
 
   private:
     [[nodiscard]] std::string errorMessage() const;

@@ -41,6 +41,7 @@ namespace mpdplayer {
 
     void togglePause() override;
     void stopPlayback() override;
+    void pauseForHandover() override;
     void setVolume(int volume) override;
     void setShuffle(bool shuffle) override;
     void setRepeatMode(int mode) override;

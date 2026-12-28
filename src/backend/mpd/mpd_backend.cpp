@@ -17,7 +17,15 @@ namespace mpdplayer {
   void MpdBackend::setUpdateCallback(UpdateCallback callback) { m_callback = std::move(callback); }
 
   BackendCapabilities MpdBackend::capabilities() const {
-    return BackendCapabilities{.playlists = true, .outputs = true, .folders = true, .rescan = true, .artwork = true};
+    return BackendCapabilities{.playlists = true,
+                               .outputs = true,
+                               .folders = true,
+                               .rescan = true,
+                               .artwork = true,
+                               .albums = true,
+                               .artists = true,
+                               .tracks = true,
+                               .search = true};
   }
 
   void MpdBackend::configureBackend(BackendConfig config) { m_real.configureBackend(std::move(config)); }
@@ -153,6 +161,7 @@ namespace mpdplayer {
 
   void MpdBackend::togglePause() { activeBackend()->togglePause(); }
   void MpdBackend::stopPlayback() { activeBackend()->stopPlayback(); }
+  void MpdBackend::pauseForHandover() { activeBackend()->pauseForHandover(); }
   void MpdBackend::setVolume(int volume) { activeBackend()->setVolume(volume); }
   void MpdBackend::setShuffle(bool shuffle) { activeBackend()->setShuffle(shuffle); }
   void MpdBackend::setRepeatMode(int mode) { activeBackend()->setRepeatMode(mode); }

@@ -67,7 +67,11 @@ namespace mpdplayer {
                                .folders = true,
                                .rescan = true,
                                .artwork = false,
-                               .lyrics = true};
+                               .lyrics = true,
+                               .albums = true,
+                               .artists = true,
+                               .tracks = true,
+                               .search = true};
   }
 
   void MockBackend::configureBackend(BackendConfig config) {
@@ -109,6 +113,7 @@ namespace mpdplayer {
     {
       std::scoped_lock lock(m_queueMutex);
       m_running.store(false);
+      m_jobs.clear();
     }
     m_queueCv.notify_all();
     if (m_thread.joinable()) {

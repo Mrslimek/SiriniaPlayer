@@ -59,6 +59,7 @@ namespace mpdplayer {
     void requestPlaylistSync(bool eventTriggered = false);
     void togglePause();
     void stopPlayback();
+    void pauseForHandover();
     void setVolume(int volume);
     void setShuffle(bool shuffle);
     void setRepeatMode(int mode);
@@ -159,6 +160,7 @@ namespace mpdplayer {
       PlayFolder,
       Reconnect,
       ProbeEndpoint,
+      PauseForHandover,
     };
 
     struct Job {
@@ -209,6 +211,11 @@ namespace mpdplayer {
     std::mutex m_queueMutex;
     std::condition_variable m_queueCv;
     std::deque<Job> m_jobs;
+    // pauseForHandover() acknowledgment: set by the worker thread when
+    // the priority pause job has been executed.
+    std::mutex m_handoverMutex;
+    std::condition_variable m_handoverCv;
+    bool m_handoverAck = false;
 
     MpdClient m_client;
     bool m_connected = false;

@@ -29,6 +29,10 @@ namespace mpdplayer {
     bool rescan = false;    // trigger a library rescan
     bool artwork = true;    // cover artwork fetching
     bool lyrics = false;    // embedded/sidecar/server lyrics for tracks
+    bool albums = false;    // album catalog/browsing
+    bool artists = false;   // artist catalog/browsing
+    bool tracks = false;    // flat track catalog/browsing
+    bool search = false;    // library search over the catalog
   };
 
   // One music source + playback backend (MPD today; local files and
@@ -79,6 +83,14 @@ namespace mpdplayer {
     // Transport / queue
     virtual void togglePause() = 0;
     virtual void stopPlayback() = 0;
+    // Best-effort pause of audible playback before this instance is
+    // destroyed on a playback-source handover (the user is about to
+    // play from a different source). Blocking: implementations wait
+    // (bounded) for the pause to take effect. Default no-op for
+    // backends whose stop() already silences output (local engine
+    // process, simulated playback); server-side playback (MPD)
+    // survives a disconnect and must be paused explicitly.
+    virtual void pauseForHandover() {}
     virtual void setVolume(int volume) = 0;
     virtual void setShuffle(bool shuffle) = 0;
     virtual void setRepeatMode(int mode) = 0;

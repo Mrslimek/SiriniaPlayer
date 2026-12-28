@@ -2,6 +2,8 @@
 
 #include <mpd/client.h>
 
+#include <sys/socket.h>
+
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -253,6 +255,13 @@ namespace mpdplayer {
     return m_connection != nullptr ? mpd_connection_get_fd(m_connection) : -1;
   }
 
+  void MpdClient::interrupt() {
+    const int fd = socketFd();
+    if (fd >= 0) {
+      (void)::shutdown(fd, SHUT_RDWR);
+    }
+  }
+
   bool MpdClient::fetchPlayback(PlaybackSnapshot& out, std::string& error) {
     if (!ensureOk(error)) {
       return false;
@@ -475,6 +484,14 @@ namespace mpdplayer {
     }
     const bool ok = stopped ? mpd_run_play(m_connection) : mpd_run_toggle_pause(m_connection);
     if (ok) {
+      return true;
+    }
+    error = errorMessage();
+    return false;
+  }
+
+  bool MpdClient::setPaused(bool paused, std::string& error) {
+    if (ensureOk(error) && mpd_run_pause(m_connection, paused)) {
       return true;
     }
     error = errorMessage();

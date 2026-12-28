@@ -454,7 +454,16 @@ namespace mpdplayer {
   void LocalBackend::setUpdateCallback(UpdateCallback callback) { m_onUpdate = std::move(callback); }
 
   BackendCapabilities LocalBackend::capabilities() const {
-    return BackendCapabilities{.playlists = true, .outputs = false, .folders = true, .rescan = true, .artwork = true, .lyrics = true};
+    return BackendCapabilities{.playlists = true,
+                               .outputs = false,
+                               .folders = true,
+                               .rescan = true,
+                               .artwork = true,
+                               .lyrics = true,
+                               .albums = true,
+                               .artists = true,
+                               .tracks = true,
+                               .search = true};
   }
 
   void LocalBackend::configureBackend(BackendConfig config) {
@@ -481,6 +490,9 @@ namespace mpdplayer {
     {
       std::scoped_lock lock(m_queueMutex);
       m_running.store(false);
+      // Drop queued work (e.g. repeated rescans) instead of draining
+      // it all before the join returns.
+      m_jobs.clear();
     }
     m_queueCv.notify_all();
     if (m_thread.joinable()) {
@@ -722,6 +734,12 @@ namespace mpdplayer {
     std::vector<Track> tracks;
     tracks.reserve(files.size());
     for (const auto& file : files) {
+      if (!m_running.load()) {
+        // Stopping mid-scan (app shutdown/source switch): abandon the
+        // partial result; the previous library state stays untouched
+        // because assignment happens only after the loop.
+        return;
+      }
       const TagLib::FileRef ref(file.c_str());
       if (ref.isNull() || ref.file() == nullptr) {
         continue;

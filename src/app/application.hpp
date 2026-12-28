@@ -117,6 +117,11 @@ namespace mpdplayer {
   // merging across sources). Persisted as `backend.kind`.
   enum class BackendKind : std::uint8_t { Mpd, Local, Mock };
 
+  // Debug mode (--debug): all configuration/state lives in memory
+  // only; nothing is read from or written to the user's settings.
+  void enableDebugMode();
+  [[nodiscard]] bool debugModeEnabled();
+
   class Application {
   public:
     Application();
@@ -147,8 +152,30 @@ namespace mpdplayer {
     // Backend selection: factory + callback attach + total switch
     // (stops current backend, resets library/playback/navigation
     // state, starts the new source). See BackendKind.
-    void attachWorkerCallback();
-    void switchBackend(BackendKind kind);
+    void attachWorkerCallback(IMusicBackend* worker);
+    // Browsing-source switch (the source selector): replaces only the
+    // browsing backend; a distinct playback backend keeps playing.
+    // resetPlayback additionally stops the playback backend and starts
+    // a single aliased pair (first-run onboarding finish).
+    void switchBrowseSource(BackendKind kind, bool resetPlayback = false);
+    void ensurePlaybackFollowsBrowse();
+    void refreshWorkerAliases();
+    void stopAllWorkers();
+    void showSourceMenu(Node* anchor, float offsetX, float offsetY);
+    // Play entry points for browsing actions: making the browsing
+    // source the playback source first is what "start playing a track
+    // from this source" means (the previous playback source stops).
+    void playBrowseContext(std::vector<std::string> uris, int startIndex);
+    void playBrowsePlaylist(const std::string& name);
+    void playBrowseFolder(const std::string& path, const std::string& startUri = {});
+    // Configured-source queries for the selector/settings: a source is
+    // listed when enabled in onboarding/settings (legacy settings
+    // derive enablement for pre-onboarding installs). The demo library
+    // is always available as the built-in fallback.
+    [[nodiscard]] bool sourceConfigured(BackendKind kind) const;
+    [[nodiscard]] std::vector<BackendKind> configuredSources() const;
+    [[nodiscard]] std::string sourceName(BackendKind kind) const;
+    [[nodiscard]] const char* sourceGlyph(BackendKind kind) const;
     void commitLocalMusicDir(const std::string& text);
     // Playback position for lyrics highlighting: last snapshot value
     // interpolated by wall-clock while playing.
@@ -239,7 +266,7 @@ namespace mpdplayer {
     void requestRebuild();
 
   private:
-    void applyWorkerUpdate(WorkerUpdate update);
+    void applyWorkerUpdate(WorkerUpdate update, IMusicBackend* sender);
     void prepareFrame(bool needsUpdate, bool needsLayout);
     void buildScene(std::uint32_t width, std::uint32_t height);
     void onPointerEvent(const PointerEvent& event);
@@ -294,6 +321,24 @@ namespace mpdplayer {
     void openSetupDialog(bool firstRun);
     void dismissSetupDialog();
     void submitSetupDialog();
+    // First-run onboarding wizard (Local + MPD steps, each skippable):
+    // validated choices are saved at Finish; Esc/dismiss saves only
+    // what was already validated. Reopenable from Settings → Source.
+    void openOnboarding();
+    void finishOnboarding();
+    void onboardingContinueFromWelcome();
+    void onboardingBack();
+    void onboardingContinueFromLocal();
+    void onboardingSkipLocal();
+    void onboardingSkipMpd();
+    void onboardingContinueFromMpd();
+    void testOnboardingMpd();
+    [[nodiscard]] std::optional<MpdEndpoint> onboardingMpdCandidate(std::string& error) const;
+    [[nodiscard]] bool onboardingMpdTested() const;
+    // Live MPD backend for Settings connection test/apply (browsing
+    // first, then playback); falls back to a throwaway prober.
+    IMusicBackend* mpdConfigWorker();
+    IMusicBackend* ensureMpdProber();
     [[nodiscard]] ResolvedMpdEndpoint resolveEffectiveMpdEndpoint() const;
     void initMpris();
     void goToPage(Page page);
@@ -399,9 +444,19 @@ namespace mpdplayer {
     AnimationManager m_animations;
     InputDispatcher m_inputDispatcher;
     // Active music backend (MPD today; see src/backend/backend.hpp).
-    std::unique_ptr<IMusicBackend> m_worker;
+    // Browsing and playback sources are independent: m_worker is the
+    // browsing backend (library surface), m_playbackWorker the one
+    // feeding the playback bar/MPRIS. They alias the same instance
+    // while their kinds match; ownership lives in exactly one slot.
+    std::unique_ptr<IMusicBackend> m_browseOwned;
+    std::unique_ptr<IMusicBackend> m_playbackOwned;
+    IMusicBackend* m_worker = nullptr;
+    IMusicBackend* m_playbackWorker = nullptr;
     BackendCapabilities m_backendCapabilities;
-    BackendKind m_backendKind = BackendKind::Mpd;
+    BackendCapabilities m_playbackCapabilities;
+    BackendKind m_browseKind = BackendKind::Mpd;
+    BackendKind m_playbackKind = BackendKind::Mpd;
+    Button* m_sourceButton = nullptr;
     std::string m_localMusicDir;
     Input* m_localDirInput = nullptr;
     std::string m_localDirText;
@@ -525,6 +580,7 @@ namespace mpdplayer {
     // Debug/testing aids: MPDPLAYER_START_PAGE, MPDPLAYER_TEST_OPEN_ALBUM,
     // MPDPLAYER_TEST_ARTIST and MPDPLAYER_TEST_FOLDER.
     bool m_testOutputsPopup = false;
+    bool m_testSourceMenu = false;
     std::string m_testOpenAlbum;
     std::string m_testPlaylist;
     std::string m_testArtist;
@@ -667,6 +723,34 @@ namespace mpdplayer {
     Input* m_setupHostInput = nullptr;
     Input* m_setupPortInput = nullptr;
     Input* m_setupPasswordInput = nullptr;
+    // Onboarding wizard state (steps: 0 welcome/toggles, 1 local,
+    // 2 MPD, 3 done). m_obLocalValidated/m_obMpdTestedValid track the
+    // per-step validation Finish/dismiss relies on.
+    bool m_onboardingOpen = false;
+    bool m_onboardingJustOpened = false;
+    int m_obStep = 0;
+    bool m_obEnableLocal = true;
+    bool m_obEnableMpd = true;
+    bool m_obLocalValidated = false;
+    std::string m_obLocalDir;
+    std::string m_obLocalError;
+    Input* m_obLocalInput = nullptr;
+    std::string m_obMpdHost;
+    std::string m_obMpdPortText;
+    std::string m_obMpdPassword;
+    std::string m_obMpdMessage;
+    bool m_obMpdMessageIsError = false;
+    bool m_obProbeAwaiting = false;
+    bool m_obMpdTestedValid = false;
+    bool m_obMpdWasConfigured = false; // wizard reopened from Settings
+    MpdEndpoint m_obTestedEndpoint;
+    MpdEndpoint m_obPendingEndpoint;
+    Input* m_obMpdHostInput = nullptr;
+    Input* m_obMpdPortInput = nullptr;
+    Input* m_obMpdPasswordInput = nullptr;
+    // Throwaway MPD backend probing a candidate endpoint while no
+    // live MPD worker exists (wizard/Settings on a Local-only setup).
+    std::unique_ptr<IMusicBackend> m_mpdProber;
     // Settings → MPD inline connection editor (one connection-string
     // field + password): Test probes the candidate on a throwaway
     // connection; Apply (enabled only for the exact tested candidate)
