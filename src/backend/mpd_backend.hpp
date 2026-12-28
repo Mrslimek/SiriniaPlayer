@@ -1,7 +1,7 @@
 #pragma once
 
 #include "backend/backend.hpp"
-#include "mpd/mpd_worker.hpp"
+#include "backend/mpd/mpd_worker.hpp"
 
 namespace mpdplayer {
 

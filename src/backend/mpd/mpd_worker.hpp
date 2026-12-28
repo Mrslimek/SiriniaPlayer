@@ -1,7 +1,7 @@
 #pragma once
 
 #include "models/models.hpp"
-#include "mpd/mpd_client.hpp"
+#include "backend/mpd/mpd_client.hpp"
 
 #include <atomic>
 #include <condition_variable>

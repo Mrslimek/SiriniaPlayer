@@ -1,4 +1,4 @@
-#include "mpd/mpd_endpoint.hpp"
+#include "backend/mpd/mpd_endpoint.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>

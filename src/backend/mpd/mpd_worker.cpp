@@ -1,8 +1,8 @@
-#include "mpd/mpd_worker.hpp"
+#include "backend/mpd/mpd_worker.hpp"
 
 #include "core/deferred_call.h"
 #include "core/log.h"
-#include "mpd/mpd_endpoint.hpp"
+#include "backend/mpd/mpd_endpoint.hpp"
 
 #include <mpd/client.h>
 

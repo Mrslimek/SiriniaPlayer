@@ -1,10 +1,10 @@
 // Unit tests for the MPD endpoint resolution / local probe helpers
-// (src/mpd/mpd_endpoint.cpp) behind the first-launch setup dialog:
+// (src/backend/mpd/mpd_endpoint.cpp) behind the first-launch setup dialog:
 // precedence env > saved > default, port parsing, socket-host
 // detection, executable lookup, and the TCP probe against real
 // loopback sockets (listening vs. just-closed port).
 
-#include "mpd/mpd_endpoint.hpp"
+#include "backend/mpd/mpd_endpoint.hpp"
 #include "test_harness.hpp"
 
 #include <arpa/inet.h>

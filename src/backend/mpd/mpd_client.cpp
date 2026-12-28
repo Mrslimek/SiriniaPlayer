@@ -1,4 +1,4 @@
-#include "mpd/mpd_client.hpp"
+#include "backend/mpd/mpd_client.hpp"
 
 #include <mpd/client.h>
 

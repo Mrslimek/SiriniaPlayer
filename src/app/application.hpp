@@ -4,7 +4,7 @@
 #include "models/models.hpp"
 #include "metadata/artist_artwork.hpp"
 #include "theme/noctalia_palette.hpp"
-#include "mpd/mpd_endpoint.hpp"
+#include "backend/mpd/mpd_endpoint.hpp"
 #include "backend/backend.hpp"
 #include "render/animation/animation_manager.h"
 #include "render/core/async_texture_cache.h"
