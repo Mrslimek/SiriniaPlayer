@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backend/backend.hpp"
 #include "models/models.hpp"
 #include "backend/mpd/mpd_client.hpp"
 
@@ -16,19 +17,25 @@
 
 namespace mpdplayer {
 
-  // Owns the single mpd_connection on its thread and serializes every job.
-  // Results reach the UI through DeferredCall, so the UI thread only ever
-  // applies finished WorkerUpdates.
-  class MpdWorker {
+  // Real MPD server worker: owns the single mpd_connection on its thread
+  // and serializes every job. Results reach the UI through DeferredCall,
+  // so the UI thread only ever applies finished WorkerUpdates. There is
+  // no mock fallback here — MpdBackend composes MockBackend above this
+  // worker when no server answers.
+  class MpdWorker final : public IMusicBackend {
   public:
-    using UpdateCallback = std::function<void(WorkerUpdate)>;
+    using UpdateCallback = IMusicBackend::UpdateCallback;
 
     MpdWorker();
-    ~MpdWorker();
+    ~MpdWorker() override;
     MpdWorker(const MpdWorker&) = delete;
     MpdWorker& operator=(const MpdWorker&) = delete;
 
-    void setUpdateCallback(UpdateCallback callback);
+    void setUpdateCallback(UpdateCallback callback) override;
+    [[nodiscard]] BackendCapabilities capabilities() const override;
+    void configureBackend(BackendConfig config) override;
+    void requestReconnect(BackendConfig config) override;
+    void probeEndpoint(BackendConfig config) override;
     // Endpoint used by the first connection; call before start(). The
     // application resolves it (environment > saved settings > default).
     void configureEndpoint(std::string host, unsigned port, std::string password);
@@ -37,8 +44,8 @@ namespace mpdplayer {
     // posts a ConnectionResult update with the outcome.
     void requestReconnect(std::string host, unsigned port, std::string password);
     // Health-check a candidate endpoint on a throwaway connection
-    // (connect + password + status): the live session, endpoint and
-    // mock state are untouched either way. Posts ConnectionProbeResult.
+    // (connect + password + status): the live session and endpoint are
+    // untouched either way. Posts ConnectionProbeResult.
     void probeEndpoint(std::string host, unsigned port, std::string password);
     void start();
     void stop();
@@ -183,18 +190,6 @@ namespace mpdplayer {
     void markDisconnected(const std::string& error);
     static bool readLocalArtwork(const std::string& uri, const std::string& realUri, std::vector<std::uint8_t>& out);
 
-    // Mock library, used when no MPD server answers. Keeps the same job
-    // semantics so every UI control still works offline.
-    void initMock();
-    bool mockLibrary(LibrarySnapshot& out) const;
-    bool mockPlayback(PlaybackSnapshot& out);
-    void mockPostPlayback();
-    [[nodiscard]] std::optional<Track> findMockTrack(const std::string& uri) const;
-    bool mockPlaylistTracks(const std::string& name, std::vector<Track>& out) const;
-    void mockSyncPlaylistInfos();
-    std::vector<Track>* mockPlaylistStore(const std::string& name);
-    bool mockFolderListing(const std::string& path, FolderListing& out) const;
-    bool mockFolderTracks(const std::string& path, std::vector<Track>& out) const;
     bool resolveFolderTracks(const std::string& path, std::vector<std::string>& outUris, std::string& error);
     // Clear the queue, add every URI that MPD accepts (skipping bad
     // ones), and start at startIndex (adjusted for skipped adds).
@@ -202,10 +197,6 @@ namespace mpdplayer {
     // Append every URI MPD accepts to the queue end (skipping bad
     // ones); returns how many were added. Never clears or plays.
     int appendUrisToQueue(const std::vector<std::string>& uris);
-    void mockPostPlaybackAfter(std::function<void()> mutate) {
-      mutate();
-      mockPostPlayback();
-    }
 
     UpdateCallback m_onUpdate;
     std::thread m_thread;
@@ -220,8 +211,6 @@ namespace mpdplayer {
     MpdClient m_client;
     bool m_connected = false;
     bool m_loggedConnect = false;
-    bool m_mock = false;
-    bool m_mockReady = false;
     // Endpoint fields are read by the idle thread too: guard them
     // with m_endpointMutex and bump m_endpointGeneration whenever
     // they change so a blocked idle recv can be interrupted.
@@ -233,22 +222,6 @@ namespace mpdplayer {
     unsigned m_port = 6600;
     std::string m_password;
     std::string m_lastError;
-
-    LibrarySnapshot m_mockLibrary;
-    // Mutable mock stored-playlist store (name -> tracks), seeded in
-    // initMock; mutations keep m_mockLibrary.playlists in sync.
-    std::vector<std::pair<std::string, std::vector<Track>>> m_mockPlaylists;
-    std::vector<Track> m_mockQueue;
-    int m_mockPos = -1;
-    bool m_mockPlaying = false;
-    int m_mockVolume = 50;
-    bool m_mockRandom = false;
-    bool m_mockRepeat = false;
-    int m_mockSingleState = 0; // 0 off, 1 on, 2 oneshot
-    int m_mockUpdateTicks = 0;
-    std::vector<AudioOutputInfo> m_mockOutputs;
-    bool m_mockConsume = false;
-    double m_mockElapsed = 0.0;
   };
 
 } // namespace mpdplayer

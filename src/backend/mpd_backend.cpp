@@ -1,120 +1,212 @@
 #include "backend/mpd_backend.hpp"
 
-#include "backend/mpd/mpd_endpoint.hpp"
-#include "core/log.h"
-
 #include <utility>
 
 namespace mpdplayer {
 
-  namespace {
-
-    constexpr Logger kLog("mpd-backend");
-
-    // BackendConfig -> MPD host/port (password travels separately).
-    // An empty endpoint parses to the localhost:6600 default; an
-    // invalid one falls back to it too (callers validate via probe).
-    std::pair<std::string, unsigned> endpointFor(const BackendConfig& config) {
-      const ConnectionStringParse parsed = parseMpdConnectionString(config.endpoint);
-      if (!parsed.error.empty()) {
-        kLog.warn("invalid MPD endpoint '{}' ({}); using localhost:6600", config.endpoint, parsed.error);
-        return {"localhost", 6600};
+  MpdBackend::MpdBackend() : m_active(&m_real) {
+    m_real.setUpdateCallback([this, guard = std::weak_ptr<void>(m_aliveGuard)](WorkerUpdate update) mutable {
+      if (guard.lock() != nullptr) {
+        onRealUpdate(std::move(update));
       }
-      return {parsed.endpoint.host, parsed.endpoint.port};
-    }
-
-  } // namespace
-
-  void MpdBackend::setUpdateCallback(UpdateCallback callback) {
-    m_worker.setUpdateCallback(std::move(callback));
+    });
   }
+
+  MpdBackend::~MpdBackend() { stop(); }
+
+  void MpdBackend::setUpdateCallback(UpdateCallback callback) { m_callback = std::move(callback); }
 
   BackendCapabilities MpdBackend::capabilities() const {
     return BackendCapabilities{.playlists = true, .outputs = true, .folders = true, .rescan = true, .artwork = true};
   }
 
-  void MpdBackend::configureBackend(BackendConfig config) {
-    const auto [host, port] = endpointFor(config);
-    m_worker.configureEndpoint(std::move(host), port, std::move(config.password));
-  }
+  void MpdBackend::configureBackend(BackendConfig config) { m_real.configureBackend(std::move(config)); }
 
   void MpdBackend::requestReconnect(BackendConfig config) {
-    const auto [host, port] = endpointFor(config);
-    m_worker.requestReconnect(std::move(host), port, std::move(config.password));
+    ensureRealStarted();
+    m_expectingLoadResult = false;
+    m_reconnectPending = true;
+    m_real.requestReconnect(std::move(config));
   }
 
   void MpdBackend::probeEndpoint(BackendConfig config) {
-    const auto [host, port] = endpointFor(config);
-    m_worker.probeEndpoint(std::move(host), port, std::move(config.password));
+    ensureRealStarted();
+    m_real.probeEndpoint(std::move(config));
   }
 
-  void MpdBackend::start() { m_worker.start(); }
-  void MpdBackend::stop() { m_worker.stop(); }
+  void MpdBackend::start() {
+    if (m_started) {
+      return;
+    }
+    m_started = true;
+    m_real.start();
+    if (m_mock != nullptr) {
+      m_mock->start();
+    }
+  }
 
-  void MpdBackend::requestLoad() { m_worker.requestLoad(); }
-  void MpdBackend::requestRefresh() { m_worker.requestRefresh(); }
-  void MpdBackend::requestPlaylistSync(bool eventTriggered) { m_worker.requestPlaylistSync(eventTriggered); }
-  void MpdBackend::startRescan() { m_worker.startRescan(); }
-  void MpdBackend::loadFolder(const std::string& path) { m_worker.loadFolder(path); }
-  void MpdBackend::loadPlaylistTracks(const std::string& name) { m_worker.loadPlaylistTracks(name); }
-  void MpdBackend::loadOutputs() { m_worker.loadOutputs(); }
+  void MpdBackend::stop() {
+    m_started = false;
+    m_expectingLoadResult = false;
+    m_reconnectPending = false;
+    m_real.stop();
+    if (m_mock != nullptr) {
+      m_mock->stop();
+    }
+  }
 
-  void MpdBackend::togglePause() { m_worker.togglePause(); }
-  void MpdBackend::stopPlayback() { m_worker.stopPlayback(); }
-  void MpdBackend::setVolume(int volume) { m_worker.setVolume(volume); }
-  void MpdBackend::setShuffle(bool shuffle) { m_worker.setShuffle(shuffle); }
-  void MpdBackend::setRepeatMode(int mode) { m_worker.setRepeatMode(mode); }
-  void MpdBackend::setConsume(bool consume) { m_worker.setConsume(consume); }
-  void MpdBackend::setOutputEnabled(int id, bool enabled) { m_worker.setOutputEnabled(id, enabled); }
-  void MpdBackend::playNext() { m_worker.playNext(); }
-  void MpdBackend::playPrevious() { m_worker.playPrevious(); }
-  void MpdBackend::seekCurrent(double seconds) { m_worker.seekCurrent(seconds); }
-  void MpdBackend::playQueuePos(int pos) { m_worker.playQueuePos(pos); }
-  void MpdBackend::deleteQueuePos(int pos) { m_worker.deleteQueuePos(pos); }
-  void MpdBackend::moveQueuePos(int from, int to) { m_worker.moveQueuePos(from, to); }
-  void MpdBackend::clearQueue() { m_worker.clearQueue(); }
+  void MpdBackend::ensureRealStarted() {
+    if (!m_started) {
+      m_started = true;
+      m_real.start();
+      if (m_mock != nullptr) {
+        m_mock->start();
+      }
+    }
+  }
+
+  IMusicBackend* MpdBackend::activeBackend() {
+    return m_active != nullptr ? m_active : static_cast<IMusicBackend*>(&m_real);
+  }
+
+  void MpdBackend::forward(WorkerUpdate update) {
+    if (m_callback != nullptr) {
+      m_callback(std::move(update));
+    }
+  }
+
+  void MpdBackend::activateMock(const std::string& error) {
+    m_expectingLoadResult = false;
+    m_reconnectPending = false;
+    if (m_mock == nullptr) {
+      m_mock = std::make_unique<MockBackend>();
+      m_mock->setUpdateCallback([this, guard = std::weak_ptr<void>(m_aliveGuard)](WorkerUpdate update) mutable {
+        if (guard.lock() != nullptr) {
+          onMockUpdate(std::move(update));
+        }
+      });
+    }
+    m_mock->setFallbackError(error);
+    m_active = m_mock.get();
+    m_mock->start();
+    m_mock->requestLoad();
+  }
+
+  void MpdBackend::onRealUpdate(WorkerUpdate update) {
+    using Kind = WorkerUpdate::Kind;
+    if (update.kind == Kind::ConnectionProbeResult) {
+      // Probes always run against the real worker and are forwarded
+      // even while the mock fallback is active.
+      forward(std::move(update));
+      return;
+    }
+    if (m_expectingLoadResult && update.kind == Kind::Library) {
+      m_expectingLoadResult = false;
+      if (!update.library.connected && !update.library.mock) {
+        // Initial load found no server: compose the mock fallback
+        // (its snapshots replace the real disconnected ones).
+        activateMock(update.library.error);
+        return;
+      }
+    }
+    if (m_reconnectPending && update.kind == Kind::ConnectionResult) {
+      const bool ok = update.connectionOk;
+      const std::string error = update.connectionError;
+      m_reconnectPending = false;
+      m_expectingLoadResult = false;
+      forward(std::move(update));
+      if (ok) {
+        m_active = &m_real;
+      } else {
+        activateMock(error);
+      }
+      return;
+    }
+    if (m_active != static_cast<IMusicBackend*>(&m_real)) {
+      // Stale real-worker update while the mock fallback is active.
+      return;
+    }
+    forward(std::move(update));
+  }
+
+  void MpdBackend::onMockUpdate(WorkerUpdate update) {
+    if (m_active == m_mock.get()) {
+      forward(std::move(update));
+    }
+  }
+
+  void MpdBackend::requestLoad() {
+    if (m_mock != nullptr && m_active == m_mock.get()) {
+      m_mock->requestLoad();
+      return;
+    }
+    m_expectingLoadResult = true;
+    m_real.requestLoad();
+  }
+
+  void MpdBackend::requestRefresh() { activeBackend()->requestRefresh(); }
+  void MpdBackend::requestPlaylistSync(bool eventTriggered) { activeBackend()->requestPlaylistSync(eventTriggered); }
+  void MpdBackend::startRescan() { activeBackend()->startRescan(); }
+  void MpdBackend::loadFolder(const std::string& path) { activeBackend()->loadFolder(path); }
+  void MpdBackend::loadPlaylistTracks(const std::string& name) { activeBackend()->loadPlaylistTracks(name); }
+  void MpdBackend::loadOutputs() { activeBackend()->loadOutputs(); }
+
+  void MpdBackend::togglePause() { activeBackend()->togglePause(); }
+  void MpdBackend::stopPlayback() { activeBackend()->stopPlayback(); }
+  void MpdBackend::setVolume(int volume) { activeBackend()->setVolume(volume); }
+  void MpdBackend::setShuffle(bool shuffle) { activeBackend()->setShuffle(shuffle); }
+  void MpdBackend::setRepeatMode(int mode) { activeBackend()->setRepeatMode(mode); }
+  void MpdBackend::setConsume(bool consume) { activeBackend()->setConsume(consume); }
+  void MpdBackend::setOutputEnabled(int id, bool enabled) { activeBackend()->setOutputEnabled(id, enabled); }
+  void MpdBackend::playNext() { activeBackend()->playNext(); }
+  void MpdBackend::playPrevious() { activeBackend()->playPrevious(); }
+  void MpdBackend::seekCurrent(double seconds) { activeBackend()->seekCurrent(seconds); }
+  void MpdBackend::playQueuePos(int pos) { activeBackend()->playQueuePos(pos); }
+  void MpdBackend::deleteQueuePos(int pos) { activeBackend()->deleteQueuePos(pos); }
+  void MpdBackend::moveQueuePos(int from, int to) { activeBackend()->moveQueuePos(from, to); }
+  void MpdBackend::clearQueue() { activeBackend()->clearQueue(); }
   void MpdBackend::playContext(std::vector<std::string> uris, int startIndex) {
-    m_worker.playContext(std::move(uris), startIndex);
+    activeBackend()->playContext(std::move(uris), startIndex);
   }
-  void MpdBackend::addToQueue(std::vector<std::string> uris) { m_worker.addToQueue(std::move(uris)); }
-  void MpdBackend::addPlaylistToQueue(const std::string& name) { m_worker.addPlaylistToQueue(name); }
-  void MpdBackend::addFolderToQueue(const std::string& path) { m_worker.addFolderToQueue(path); }
+  void MpdBackend::addToQueue(std::vector<std::string> uris) { activeBackend()->addToQueue(std::move(uris)); }
+  void MpdBackend::addPlaylistToQueue(const std::string& name) { activeBackend()->addPlaylistToQueue(name); }
+  void MpdBackend::addFolderToQueue(const std::string& path) { activeBackend()->addFolderToQueue(path); }
   void MpdBackend::insertQueueAt(int pos, std::vector<std::string> uris) {
-    m_worker.insertQueueAt(pos, std::move(uris));
+    activeBackend()->insertQueueAt(pos, std::move(uris));
   }
   void MpdBackend::replaceQueueNoPlay(std::vector<std::string> uris) {
-    m_worker.replaceQueueNoPlay(std::move(uris));
+    activeBackend()->replaceQueueNoPlay(std::move(uris));
   }
-  void MpdBackend::playPlaylist(const std::string& name) { m_worker.playPlaylist(name); }
+  void MpdBackend::playPlaylist(const std::string& name) { activeBackend()->playPlaylist(name); }
   void MpdBackend::playFolder(const std::string& path, const std::string& startUri) {
-    m_worker.playFolder(path, startUri);
+    activeBackend()->playFolder(path, startUri);
   }
 
-  void MpdBackend::createPlaylist(const std::string& name) { m_worker.createPlaylist(name); }
-  void MpdBackend::deletePlaylist(const std::string& name) { m_worker.deletePlaylist(name); }
+  void MpdBackend::createPlaylist(const std::string& name) { activeBackend()->createPlaylist(name); }
+  void MpdBackend::deletePlaylist(const std::string& name) { activeBackend()->deletePlaylist(name); }
   void MpdBackend::renamePlaylist(const std::string& from, const std::string& to) {
-    m_worker.renamePlaylist(from, to);
+    activeBackend()->renamePlaylist(from, to);
   }
   void MpdBackend::addTracksToPlaylist(const std::string& name, std::vector<std::string> uris) {
-    m_worker.addTracksToPlaylist(name, std::move(uris));
+    activeBackend()->addTracksToPlaylist(name, std::move(uris));
   }
   void MpdBackend::addFolderToPlaylist(const std::string& name, const std::string& path) {
-    m_worker.addFolderToPlaylist(name, path);
+    activeBackend()->addFolderToPlaylist(name, path);
   }
   void MpdBackend::removePlaylistTracks(const std::string& name, std::vector<int> positions) {
-    m_worker.removePlaylistTracks(name, std::move(positions));
+    activeBackend()->removePlaylistTracks(name, std::move(positions));
   }
   void MpdBackend::movePlaylistTrack(const std::string& name, int from, int to) {
-    m_worker.movePlaylistTrack(name, from, to);
+    activeBackend()->movePlaylistTrack(name, from, to);
   }
-  void MpdBackend::clearPlaylist(const std::string& name) { m_worker.clearPlaylist(name); }
+  void MpdBackend::clearPlaylist(const std::string& name) { activeBackend()->clearPlaylist(name); }
   void MpdBackend::saveQueueAsPlaylist(const std::string& name, int mode) {
-    m_worker.saveQueueAsPlaylist(name, mode);
+    activeBackend()->saveQueueAsPlaylist(name, mode);
   }
 
   void MpdBackend::fetchArtwork(const std::string& key, const std::string& uri, const std::string& realUri,
                                 const std::filesystem::path& cachePath) {
-    m_worker.fetchArtwork(key, uri, realUri, cachePath);
+    activeBackend()->fetchArtwork(key, uri, realUri, cachePath);
   }
 
 } // namespace mpdplayer

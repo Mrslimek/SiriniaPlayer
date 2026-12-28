@@ -1,18 +1,27 @@
 #pragma once
 
 #include "backend/backend.hpp"
+#include "backend/mock_backend.hpp"
 #include "backend/mpd/mpd_worker.hpp"
+
+#include <memory>
+#include <string>
 
 namespace mpdplayer {
 
-  // IMusicBackend implementation backed by the existing MPD worker
-  // (which also still owns the mock fallback used when no server
-  // answers). Pure forwarding — behavior is unchanged from the
-  // pre-refactor Application → MpdWorker wiring.
+  // IMusicBackend implementation backed by a real MPD server. When no
+  // server answers (initial load or reconnect fails), it falls back to
+  // MockBackend exactly like the pre-refactor worker did, so every UI
+  // control keeps working offline; a later successful reconnect
+  // switches back to the real server. ProbeEndpoint always runs
+  // against the real worker (throwaway connection, live session —
+  // mock or real — untouched). All commands route to the active
+  // backend; stale real-worker updates are dropped while mock is
+  // active (except probe/reconnect results).
   class MpdBackend final : public IMusicBackend {
   public:
-    MpdBackend() = default;
-    ~MpdBackend() override = default;
+    MpdBackend();
+    ~MpdBackend() override;
 
     void setUpdateCallback(UpdateCallback callback) override;
     [[nodiscard]] BackendCapabilities capabilities() const override;
@@ -67,7 +76,23 @@ namespace mpdplayer {
                       const std::filesystem::path& cachePath) override;
 
   private:
-    MpdWorker m_worker;
+    [[nodiscard]] IMusicBackend* activeBackend();
+    void forward(WorkerUpdate update);
+    void onRealUpdate(WorkerUpdate update);
+    void onMockUpdate(WorkerUpdate update);
+    void activateMock(const std::string& error);
+    void ensureRealStarted();
+
+    MpdWorker m_real;
+    std::unique_ptr<MockBackend> m_mock;
+    IMusicBackend* m_active = nullptr;
+    UpdateCallback m_callback;
+    bool m_started = false;
+    bool m_expectingLoadResult = false;
+    bool m_reconnectPending = false;
+    // Both child dispatchers capture this guard so DeferredCall
+    // deliveries queued before destruction become no-ops afterwards.
+    std::shared_ptr<void> m_aliveGuard = std::make_shared<int>(0);
   };
 
 } // namespace mpdplayer
