@@ -1,0 +1,42 @@
+# Maintainer: Viktor Reentovich <viktorr9546@gmail.com>
+
+pkgname=sirinia-bin
+pkgver=0.0.5
+pkgrel=1
+pkgdesc="Wayland MPD music player built on vendored noctalia-ui (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/Mrslimek/SiriniaPlayer"
+license=('MIT')
+depends=(
+  'cairo'
+  'curl'
+  'fontconfig'
+  'freetype2'
+  'gcc-libs'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'glycin'
+  'harfbuzz'
+  'libglvnd'
+  'libjxl'
+  'libmpdclient>=2.23'
+  'libwebp'
+  'libxkbcommon'
+  'taglib'
+  'librsvg'
+  'pango'
+  'wayland'
+)
+optdepends=(
+  'mpd: the MPD server Sirinia controls'
+  'mpv: local HTTP stream playback (optional)'
+)
+provides=('sirinia')
+conflicts=('sirinia' 'sirinia-git')
+source_x86_64=("https://github.com/Mrslimek/SiriniaPlayer/releases/download/v${pkgver}/sirinia-${pkgver}-x86_64.tar.xz")
+sha256sums_x86_64=('SKIP')
+
+package() {
+  cp -a "$srcdir/sirinia-$pkgver-x86_64/usr/." "$pkgdir/usr/"
+}

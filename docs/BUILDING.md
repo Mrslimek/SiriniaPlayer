@@ -16,8 +16,9 @@ everything):
 | `make install` | install to `~/.local` (+ desktop `Exec=` fix for launchers without `~/.local/bin` in `PATH`) |
 | `make run` | build, stop any stale instance, run from the build tree |
 | `make rebuild` | clean reconfigure from scratch |
-| `make pkg` | build the Arch package (`packaging/aur`, clones upstream master) |
-| `make pacman-install` | build + install the Arch package via pacman |
+| `make pkg` | build the `sirinia-git` Arch package file (`packaging/aur`, clones upstream master) |
+| `make sirinia-git` | build + install `sirinia-git` via pacman (`makepkg -si`) |
+| `make sirinia-bin` | build + install `sirinia-bin` (prebuilt release tarball, `packaging/aur-bin`) |
 
 Short aliases: `b` build, `t` test, `i` install, `r` run, `p` pkg.
 Build dir and prefix are overridable: `make build BUILD_DIR=build-rel`,
@@ -59,8 +60,18 @@ instance, never the user's real library.
 `packaging/aur/` contains the prepared `sirinia-git` AUR package
 (PKGBUILD + generated `.SRCINFO`); see its README for the upload
 workflow. Locally: `make pkg` builds the package file,
-`make pacman-install` builds and installs it into the local pacman
+`make sirinia-git` builds and installs it into the local pacman
 database.
+
+`packaging/aur-bin/` contains the `sirinia-bin` package: the same
+runtime dependencies, but `package()` installs a prebuilt release
+tarball (no compiler needed). Tarballs are built by the
+`.github/workflows/release.yml` workflow on every `v*` tag push (Arch
+container, release build, GitHub Release asset +
+`.sha256`); after a release, fill `sha256sums_x86_64` in from the
+asset, regenerate `.SRCINFO` (`makepkg --printsrcinfo`), and publish
+the `aur-bin` directory to the AUR `sirinia-bin` repo. Locally:
+`make sirinia-bin`.
 
 See also: [Configuration](CONFIGURATION.md) ·
 [Architecture](ARCHITECTURE.md)

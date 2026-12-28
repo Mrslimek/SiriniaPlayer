@@ -1,0 +1,50 @@
+name: Release tarball
+
+# On a version tag (vX.Y.Z), build Sirinia in an Arch container and
+# attach a prebuilt tarball (+ checksum) to the GitHub Release. The
+# tarball feeds the sirinia-bin AUR package (packaging/aur-bin).
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel meson ninja git pkgconf \
+            nlohmann-json stb wayland-protocols \
+            cairo curl fontconfig freetype2 gdk-pixbuf2 glib2 glycin \
+            harfbuzz libglvnd libjxl libmpdclient libwebp libxkbcommon \
+            taglib librsvg pango wayland
+
+      - name: Build (release) and stage install tree
+        run: |
+          meson setup build --buildtype=release --prefix=/usr
+          ninja -C build
+          meson install -C build --destdir "$PWD/staging"
+          mkdir -p staging/usr/share/licenses/sirinia
+          cp LICENSE staging/usr/share/licenses/sirinia/LICENSE
+
+      - name: Package tarball
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tar -cJf "sirinia-${version}-x86_64.tar.xz" -C staging usr
+          sha256sum "sirinia-${version}-x86_64.tar.xz" \
+            > "sirinia-${version}-x86_64.tar.xz.sha256"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            sirinia-*-x86_64.tar.xz
+            sirinia-*-x86_64.tar.xz.sha256
