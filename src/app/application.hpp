@@ -817,7 +817,7 @@ namespace mpdplayer {
     std::chrono::steady_clock::time_point m_playbackUpdatedAt{};
     Slider* m_progressBar = nullptr;
     Image* m_nowArtwork = nullptr;
-    Glyph* m_nowArtworkPlaceholder = nullptr;
+    Button* m_artButton = nullptr; // artwork button (managed glyph = placeholder)
     VirtualGridView* m_albumGrid = nullptr;
     VirtualGridView* m_entityGrid = nullptr;
     VirtualListView* m_listView = nullptr;

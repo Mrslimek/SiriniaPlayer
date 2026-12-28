@@ -3186,7 +3186,7 @@ namespace mpdplayer {
       m_outputsButton = nullptr;
       m_progressBar = nullptr;
       m_nowArtwork = nullptr;
-      m_nowArtworkPlaceholder = nullptr;
+      m_artButton = nullptr;
       m_barArtKey.clear();
       m_barArtPath.clear();
     }
@@ -4802,6 +4802,9 @@ namespace mpdplayer {
         // Left zone: clickable artwork + title + navigable artist/album.
         auto leftZone = ui::row({.align = FlexAlign::Center, .gap = 12.0F, .flexGrow = 1.0F});
         auto artButton = ui::button({
+            .out = &m_artButton,
+            .glyph = "music",
+            .glyphSize = 24.0F,
             .variant = ButtonVariant::Ghost,
             .tooltip = "Track details — show details of the currently playing track",
             .minWidth = 56.0F,
@@ -4826,15 +4829,9 @@ namespace mpdplayer {
         });
         Image* nowImageRaw = static_cast<Image*>(artButtonRaw->addChild(std::move(nowImage)));
         nowImageRaw->setFrameSize(56.0F, 56.0F);
-        auto nowGlyph = ui::glyph({
-            .out = &m_nowArtworkPlaceholder,
-            .glyph = "music",
-            .glyphSize = 24.0F,
-            .color = colorSpecFromRole(ColorRole::Primary),
-            .participatesInLayout = false,
-        });
-        Glyph* nowGlyphRaw = static_cast<Glyph*>(artButtonRaw->addChild(std::move(nowGlyph)));
-        nowGlyphRaw->setPosition(16.0F, 16.0F);
+        // No manual placeholder glyph: the button's managed glyph
+        // (music, above) is centered by Button layout and is cleared
+        // while artwork is shown (see syncPlaybackBar).
 
         auto nowInfo = ui::column({
             .align = FlexAlign::Start,
@@ -7159,8 +7156,12 @@ namespace mpdplayer {
         const std::string path = artPathForKey(key);
         if (key != m_barArtKey || path != m_barArtPath) {
           updateArtworkImage(*m_nowArtwork, key);
-          if (m_nowArtworkPlaceholder != nullptr) {
-            m_nowArtworkPlaceholder->setVisible(path.empty());
+          if (m_artButton != nullptr) {
+            if (path.empty()) {
+              m_artButton->setGlyph("music");
+            } else {
+              m_artButton->clearGlyph();
+            }
           }
           m_barArtKey = key;
           m_barArtPath = path;
@@ -7181,8 +7182,8 @@ namespace mpdplayer {
       }
       if (m_nowArtwork != nullptr && !m_barArtKey.empty()) {
         updateArtworkImage(*m_nowArtwork, "");
-        if (m_nowArtworkPlaceholder != nullptr) {
-          m_nowArtworkPlaceholder->setVisible(true);
+        if (m_artButton != nullptr) {
+          m_artButton->setGlyph("music");
         }
         m_barArtKey.clear();
         m_barArtPath.clear();
