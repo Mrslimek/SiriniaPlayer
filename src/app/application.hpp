@@ -354,6 +354,9 @@ namespace mpdplayer {
     void rebuildVisibleAlbums();
     [[nodiscard]] const SortSpec* sortSpecFor(Page page) const;
     void setSort(Page page, SortSpec spec);
+    // Header-click sort cycle for one field: asc -> desc -> default
+    // (library) order -> asc...
+    void toggleSortCycle(Page page, const std::string& field);
     [[nodiscard]] std::string sortSummary(Page page) const;
     void showSortMenu(Page page, Node* anchor, float offsetX, float offsetY);
     const Album* findAlbum(const std::string& key) const;

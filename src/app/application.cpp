@@ -2787,6 +2787,22 @@ namespace mpdplayer {
     requestRebuild();
   }
 
+  void Application::toggleSortCycle(Page page, const std::string& field) {
+    SortSpec spec;
+    const SortSpec* current = sortSpecFor(page);
+    if (current != nullptr && current->field == field && !current->descending) {
+      spec.field = field;
+      spec.descending = true;
+    } else if (current != nullptr && current->field == field && current->descending) {
+      spec.field = "";
+      spec.descending = false;
+    } else {
+      spec.field = field;
+      spec.descending = false;
+    }
+    setSort(page, spec);
+  }
+
   std::string Application::sortSummary(Page page) const {
     const SortSpec* spec = sortSpecFor(page);
     if (spec == nullptr || spec->field.empty()) {
