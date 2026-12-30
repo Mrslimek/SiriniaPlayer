@@ -1349,7 +1349,11 @@ namespace mpdplayer {
         if (parsed.contains("event")) {
           EngineEvent event;
           event.event = parsed.value("event", std::string{});
-          if (parsed.contains("data") && parsed["data"].is_object()) {
+          // mpv events are flat: end-file carries "reason" at top level
+          // (only command replies and property-change nest under "data").
+          if (parsed.contains("reason") && parsed["reason"].is_string()) {
+            event.reason = parsed["reason"].get<std::string>();
+          } else if (parsed.contains("data") && parsed["data"].is_object()) {
             event.reason = parsed["data"].value("reason", std::string{});
           }
           m_pendingEvents.push_back(std::move(event));
@@ -1417,7 +1421,9 @@ namespace mpdplayer {
         }
         EngineEvent event;
         event.event = parsed.value("event", std::string{});
-        if (parsed.contains("data") && parsed["data"].is_object()) {
+        if (parsed.contains("reason") && parsed["reason"].is_string()) {
+          event.reason = parsed["reason"].get<std::string>();
+        } else if (parsed.contains("data") && parsed["data"].is_object()) {
           event.reason = parsed["data"].value("reason", std::string{});
         }
         handleEngineEvent(event);
