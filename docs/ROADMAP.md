@@ -214,6 +214,17 @@ Priority backlog (from the Ubuntu/GNOME VM test, 2026-12-30):
   color-scheme and switch the app palette automatically. Icons
   already follow via FollowsColorScheme themes; surfaces/text do
   not yet.
+- Adopt server playback state on integration switch: switching the
+  browse source to MPD must also fetch the server's current playback
+  snapshot (track/position/state), not just the library. Today a
+  fresh launch syncs correctly, but switching Local → MPD while MPD
+  is already playing leaves the playback bar showing the old
+  (idle local) state — the new worker's Playback updates are routed
+  browse-only. Verified on the Fedora guest 2026-12-30. Fix at
+  integration startup: initial status fetch on switch, adopting the
+  server as playback source when nothing else is audibly playing
+  (never interrupt an active local playback; existing handover
+  rules still apply on first play from the browsed source).
 
 ## Phase 12. Audio and Quality of Life — Partial
 
