@@ -11,8 +11,9 @@ Guiding principles (see also 20.12.2026.md):
   the playback bar, over the current sidebar section. Track details is
   a metadata view, not a second playback interface.
 - Minimal chrome: icon-rail sidebar, magnifier search fields, volume
-  behind a hover popup. Preferences persist in `settings.txt`; colors
-  come from semantic theme roles only.
+  behind a hover popup. Preferences persist in config/state storage
+  (TOML migration planned, see priority block below); colors come
+  from semantic theme roles only.
 
 **Status legend:** Done = implemented · Partial = implemented in part ·
 Delayed = deliberately postponed · Planned = not yet implemented.
@@ -22,15 +23,16 @@ Delayed = deliberately postponed · Planned = not yet implemented.
 | 1. Core music library | Done |
 | 2. Artwork and visuals | Done |
 | 3. Playback and queue | Done |
-| 4. Playlists | Partial — browse/play done, management delayed |
-| 5. Settings | Partial — connection editing not in the GUI yet |
+| 4. Playlists | Done |
+| 5. Settings | Partial — appearance/settings rework planned (priority block) |
 | 6. Search | Done |
-| 7. Advanced playback | Done, except 7.3 items below |
+| 7. Advanced playback | Done (7.3 items cut, see Removed) |
 | 8. Track details | Done (lyrics delayed, open-from-library planned) |
-| 9. Personal library | Planned (prototype on unmerged branch) |
-| 10. Interface flexibility | Planned — see 20.12.2026.md agenda |
+| 9. Personal library | Planned — favorites/ratings only (prototype on unmerged branch) |
+| 10. Interface flexibility | Done — leftovers: Tracks grouped album view, Play-button coverage audit |
 | 11. Desktop integration | Partial — MPRIS done; notifications/tray planned |
 | 12. Audio and quality of life | Partial |
+| 13. Adaptive layout | Dropped as a planned phase (research only) |
 
 ---
 
@@ -89,14 +91,9 @@ subscription, backed by targeted metadata reconciliation
 (names/Last-Modified/`playlistlength` counts; failed mutations are
 reported in the UI).
 
-Discussable / deferred (decided 2026-12-25):
-- Bulk remove via multi-selection — needs multi-selection everywhere;
-  separate project, "some other time".
-- Save search results / filtered view as a playlist — no other client
-  found with this feature; forgotten for now, revisit if a use case
-  appears.
-- Duplicate/copy a playlist — not a native MPD command (would be
-  load + save under a new name); ignored for now.
+Dropped (decided 2026-12-25, confirmed 2026-12-31): bulk remove via
+multi-selection, save-search-as-playlist, and duplicate/copy a
+playlist — see Removed as out of scope.
 - Large-playlist paging / server-side search (`listplaylistinfo`
   ranges, `searchplaylist` windows) — deferred optimization; loading
   and filtering locally is fine at current library scale.
@@ -129,10 +126,11 @@ refactor (see Features → Music sources).
 - **7.2 Shuffle — Done:** MPD random toggle (playback bar), synced.
   One-shot shuffled-play header buttons existed historically and are
   being removed (see 20.12.2026.md) — bar shuffle is the one shuffle.
-- **7.3 Delayed:** consume mode is **done** (bar toggle incl. oneshot
-  display). Crossfade, MixRamp and ReplayGain were implemented once, then
-  **cut**: MPD (null output) accepts but does not reliably report them
-  in `status`, so they cannot be shown truthfully. Remain delayed.
+- **7.3 Cut:** consume mode is **done** (bar toggle incl. oneshot
+  display). Crossfade, MixRamp and ReplayGain were implemented once,
+  then **cut**: MPD (null output) accepts but does not reliably report
+  them in `status`, so they cannot be shown truthfully. See Removed
+  as out of scope.
 
 ## Phase 8. Track Details (Now Playing)
 
@@ -148,14 +146,24 @@ refactor (see Features → Music sources).
 
 ## Phase 9. Personal Music Library — Planned
 
-Favorites (MPD stickers), 1–5 ratings with filtering, and a local
-listening history (recent/most-played, counts). A prototype exists on
-the unmerged `feature/personal-library` branch and is intentionally not
-in the current line yet.
+Favorites (MPD stickers) and 1–5 ratings with filtering. A prototype
+exists on the unmerged `feature/personal-library` branch and is
+intentionally not in the current line yet. Listening history /
+most-played / play counts are **dropped** — listening statistics are
+out of scope (see Removed).
 
-## Phase 10. Interface Flexibility — Planned
+## Phase 10. Interface Flexibility — Done (leftovers noted)
 
-From the 2026-12-20 agenda (20.12.2026.md):
+Done since the 2026-12-20 agenda (20.12.2026.md): per-page view modes
+(grid ↔ list, Miller on Folders) with segmented switch, activation
+model (single-click select / double-click activate), header sort
+menus, unified list headers with click-to-sort, stepped grid zoom,
+hideable sidebar destinations, three-dot entity menus, clear-search
+on tab switch, single-shuffle cleanup. Superseded: column
+drag-resize/reorder (unified headers replaced it — click-to-sort
+only, column order persists, widths do not).
+
+Leftovers:
 
 - Play button coverage audit (Tracks header, tiles, playlist rows…).
 - Per-page view modes (grid ↔ list on Albums, Artists, Playlists and
@@ -182,8 +190,8 @@ From the 2026-12-20 agenda (20.12.2026.md):
   per-folder view memory, details-column visibility menus, Miller
   column resize dividers/shared scrollbar, and type-ahead typing
   modes (typing drives the search fields here).
-- Three-dot entity menus (secondary actions incl. Add to queue as a
-  menu item, Play Next, track info, show in file manager…).
+- Three-dot entity menus (done; Add to queue as a menu item, track
+  info, show in file manager… — no Play Next, see Removed).
 - Clear contextual search on sidebar-tab switch (Queue/track-details
   overlays excepted).
 - Hideable sidebar destinations (persisted toggles).
@@ -304,7 +312,7 @@ Planned: filtering options beyond search (header sort menus on the
 browsing pages are done). Removed as out of
 scope: sleep timer, smart playlists, listening statistics (see below).
 
-## Phase 13. Adaptive layout — Planned
+## Phase 13. Adaptive layout — Dropped as a planned phase
 
 Research done (`ADAPTIVE_LAYOUT_RESEARCH.md`): today the fixed
 three-zone bar clips off-canvas below ~830px and nothing re-layouts
@@ -315,10 +323,10 @@ Mini <520, two-row bar, hamburger nav, column/grid fallbacks,
 2026-12-27 and **removed at user request** — small-window layout
 needs a more careful, incremental pass, not a big-bang tier system.
 
-Revisit when: implement in small steps (bar fit first, then headers,
-then grids/columns), validate at each scratchpad size, and settle
-the open decisions in the research doc §5 (mini entry automatic vs
-toggle, window minimum, bar expendables, sidebar strategy).
+Not planned. Only revisit as small incremental fixes if a concrete
+need appears (bar fit first, validate at each scratchpad size) —
+the tier system stays dropped; open questions remain in the
+research doc §5.
 
 ---
 
@@ -327,20 +335,30 @@ toggle, window minimum, bar expendables, sidebar strategy).
 These were considered and deliberately dropped under the principles
 above; do not re-add without revisiting the principles:
 
-- Primary "Add to queue" buttons, "Play Next", multi-select queue
-  building, drag-and-drop queue construction, save-queue-as-playlist,
-  restore-previous-queue — queue construction is secondary/future
-  (entity menus), not part of ordinary playback.
+- Primary "Add to queue" buttons, "Play Next", drag-and-drop queue
+  construction, restore-previous-queue — queue construction is
+  secondary/future (entity menus), not part of ordinary playback.
+  (Save-queue-as-playlist itself is done, Phase 4.)
 - Crossfade / MixRamp / ReplayGain — unreliable MPD reporting
   (see 7.3).
-- Playlist import/export (M3U path portability) — management is
-  delayed wholesale (Phase 4).
+- Playlist file import/export (M3U path portability) — stored-playlist
+  management is done (Phase 4); file import/export is not planned.
+- Bulk multi-selection (everywhere) — decided against (Phases 4/10);
+  queue building stays single-item via entity menus.
+- Duplicate-a-playlist, save-search-as-playlist — no native MPD op /
+  no use case found (Phase 4 deferred items, now dropped).
+- Adaptive layout tiers (Phase 13) — attempted 2026-12-27, removed at
+  user request; only small incremental fixes if a need appears.
+- Listening history / most-played / play counts — listening
+  statistics (Phase 9 keeps only favorites/ratings).
 - Sleep timer, smart playlists, listening statistics — unrelated to
   the minimal Play-centric workflow.
 
 ## Development Principles
 
-- Use MPD as the source of truth for library and playback state.
+- Use the active backend as the source of truth for library and
+  playback state (MPD, local files, or mock); keep the UI
+  backend-agnostic behind `IMusicBackend`.
 - Keep UI components independent of MPD implementation details.
 - Keep external metadata providers independent of the UI.
 - Reuse artwork loading/caching infrastructure.
