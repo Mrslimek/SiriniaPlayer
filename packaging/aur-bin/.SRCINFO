@@ -1,6 +1,6 @@
 pkgbase = sirinia-bin
 	pkgdesc = Wayland MPD music player built on vendored noctalia-ui (prebuilt binary)
-	pkgver = 0.0.6
+	pkgver = 0.0.7
 	pkgrel = 1
 	url = https://github.com/Mrslimek/SiriniaPlayer
 	arch = x86_64
@@ -30,7 +30,7 @@ pkgbase = sirinia-bin
 	conflicts = sirinia
 	conflicts = sirinia-git
 	options = !debug
-	source_x86_64 = https://github.com/Mrslimek/SiriniaPlayer/releases/download/v0.0.6/sirinia-0.0.6-x86_64.tar.xz
-	sha256sums_x86_64 = 687b85badccc54ceba546940fe08262d07f3ece859b8dd83dc4533f4fd1791e0
+	source_x86_64 = https://github.com/Mrslimek/SiriniaPlayer/releases/download/v0.0.7/sirinia-0.0.7-x86_64.tar.xz
+	sha256sums_x86_64 = 6c5e6f32785fb3745013079a45b79ee47f18314ae18f88f89d772bd11044e2e1
 
 pkgname = sirinia-bin

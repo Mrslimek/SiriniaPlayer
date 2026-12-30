@@ -1,7 +1,7 @@
 # Maintainer: Viktor Reentovich <viktorr9546@gmail.com>
 
 pkgname=sirinia-bin
-pkgver=0.0.6
+pkgver=0.0.7
 pkgrel=1
 pkgdesc="Wayland MPD music player built on vendored noctalia-ui (prebuilt binary)"
 arch=('x86_64')
@@ -36,7 +36,7 @@ options=('!debug')
 provides=('sirinia')
 conflicts=('sirinia' 'sirinia-git')
 source_x86_64=("https://github.com/Mrslimek/SiriniaPlayer/releases/download/v${pkgver}/sirinia-${pkgver}-x86_64.tar.xz")
-sha256sums_x86_64=('687b85badccc54ceba546940fe08262d07f3ece859b8dd83dc4533f4fd1791e0')
+sha256sums_x86_64=('6c5e6f32785fb3745013079a45b79ee47f18314ae18f88f89d772bd11044e2e1')
 
 package() {
   mkdir -p "$pkgdir/usr"
