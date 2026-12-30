@@ -226,6 +226,65 @@ Priority backlog (from the Ubuntu/GNOME VM test, 2026-12-30):
   (never interrupt an active local playback; existing handover
   rules still apply on first play from the browsed source).
 
+## Priority block — Ubuntu/Fedora portability + settings/appearance rework (2026-12-31)
+
+One consolidated work block from the Ubuntu 24.04 (GNOME/mutter) and
+Fedora 44 (KDE/kwin) VM tests. Verified there: source builds run and
+render on both; the prebuilt Arch tarball does not load on Ubuntu
+24.04. Items:
+
+Settings storage migration (txt → TOML, config/state split):
+
+- Replace the hand-rolled `key=value` store in
+  `~/.local/state/sirinia/settings.txt` with TOML (typed values,
+  sections, arrays — ends string-hacking like
+  `columns.tracks=artist:56,title:56,…`). One-time importer from the
+  txt file (keep a `.bak`); atomic writes.
+- Split by XDG role: genuine configuration moves to
+  `~/.config/sirinia/config.toml` (appearance, sources/endpoints,
+  keybindings, stream settings); ephemeral UI state (columns, sort,
+  view modes, sidebar width, search history) stays in
+  `~/.local/state/sirinia/`.
+
+Appearance tab (Settings; all values in `[appearance]` config):
+
+- Mode: Follow system (portal color-scheme light/dark) / Follow
+  Noctalia (current watcher) / Builtin palette / Custom palette.
+- Builtin picker over the 10 already-ported palettes (Ayu,
+  Catppuccin, Dracula, Eldritch, Gruvbox, Kanagawa, Noctalia, Nord,
+  Rosé Pine, Tokyo-Night); extend the ported table if upstream adds
+  more.
+- Accent override (primary color picker).
+- Custom palette import/export as JSON (role → hex) using the
+  existing `parseNoctaliaPalette()`; files stored in
+  `~/.config/sirinia/palettes/`, missing roles fall back to the
+  selected builtin. Export current palette for sharing.
+- Optional in-app window controls (close/minimize/fullscreen,
+  opt-in): compositors without decorations (GNOME/mutter) get none
+  today; avoid duplicating KWin SSD buttons.
+
+Portability fixes from the distro tests:
+
+- Release tarball needs representable baselines: the Arch-built
+  tarball requires GLIBCXX_3.4.36 / libjxl 0.13 / libtag.so.2, absent
+  on Ubuntu 24.04. Decide: build release tarballs on the oldest
+  supported distro in CI, or document source builds as the 24.04 path.
+- `stb_image_resize2.h`: Ubuntu 24.04's libstb-dev predates it.
+  Vendor the needed stb headers (resize2 + write) into the repo or
+  document the backfill.
+- libmpdclient: meson gate already fixed to ≥2.24 (2.23 lacked
+  `mpd_song_get_real_uri`). Ubuntu 24.04 ships 2.22 — either document
+  the source backfill or add a compile-time fallback to
+  `mpd_song_get_uri` for <2.24.
+- Document verified per-distro build commands in BUILDING.md
+  (Ubuntu 24.04 apt list; Fedora 44 dnf list incl. the
+  `wayland-protocols-devel` rename).
+
+Already in the Phase 11 backlog, part of this same block:
+
+- Follow-the-system-theme resolution (portal) for the watcher.
+- Adopt server playback state on Local → MPD integration switch.
+
 ## Phase 12. Audio and Quality of Life — Partial
 
 Done: audio-output management (Settings toggles
