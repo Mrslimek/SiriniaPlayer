@@ -202,6 +202,19 @@ Planned: hardware media keys handling beyond what clients send via
 MPRIS/playerctld, desktop notifications on track change, system media
 controls beyond MPRIS, optional tray.
 
+Priority backlog (from the Ubuntu/GNOME VM test, 2026-12-30):
+
+- Optional in-app window controls: close / minimize / fullscreen
+  buttons rendered by Sirinia itself (setting, off by default or
+  auto-detected). Needed on compositors that draw no decorations for
+  Sirinia — GNOME/mutter provides none (verified on Ubuntu 24.04:
+  the window has no close/minimize affordance at all), while KWin
+  draws SSD buttons by default, so avoid duplicating controls there.
+- Follow the system light/dark theme: track the portal/settings
+  color-scheme and switch the app palette automatically. Icons
+  already follow via FollowsColorScheme themes; surfaces/text do
+  not yet.
+
 ## Phase 12. Audio and Quality of Life — Partial
 
 Done: audio-output management (Settings toggles
