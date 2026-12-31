@@ -3374,10 +3374,10 @@ namespace mpdplayer {
     if (m_surface != nullptr && !m_surface->serverDecorated() && !m_surface->fullscreen()) {
       auto titlebar = ui::row({
           .align = FlexAlign::Center,
-          .gap = 8.0F,
+          .gap = Style::spaceSm,
+          .paddingV = Style::spaceXs,
           .paddingH = 12.0F,
           .fill = colorSpecFromRole(ColorRole::SurfaceContainerLow),
-          .height = 40.0F,
       });
       Flex* titlebarRaw = titlebar.get();
       titlebarRaw->addChild(ui::glyph({
@@ -3396,12 +3396,10 @@ namespace mpdplayer {
                                        void (ToplevelSurface::*action)()) {
         return ui::button({
             .glyph = glyph,
-            .glyphSize = 18.0F,
+            .glyphSize = Style::baseGlyphSize,
+            .controlHeight = Style::controlHeightSm,
             .variant = ButtonVariant::Ghost,
             .tooltip = tooltip,
-            .minWidth = 36.0F,
-            .minHeight = 36.0F,
-            .styleRadius = Style::radiusSm,
             .onClick = [this, action] {
               if (m_surface != nullptr) {
                 (m_surface.get()->*action)();
@@ -3411,7 +3409,7 @@ namespace mpdplayer {
         });
       };
       titlebarRaw->addChild(windowButton("minus", "Minimize window", &ToplevelSurface::minimize));
-      titlebarRaw->addChild(windowButton("maximize", "Maximize/restore window", &ToplevelSurface::toggleMaximized));
+      titlebarRaw->addChild(windowButton("square", "Maximize/restore window", &ToplevelSurface::toggleMaximized));
       titlebarRaw->addChild(windowButton("x", "Close window", &ToplevelSurface::close));
       main->addChild(std::move(titlebar));
       main->addChild(ui::separator({.orientation = SeparatorOrientation::HorizontalRule}));
