@@ -5826,7 +5826,7 @@ namespace mpdplayer {
             const int count = static_cast<int>(names.size());
             setAppearanceBuiltin(names[static_cast<std::size_t>((current + delta + count) % count)]);
           };
-          auto controls = ui::row({.align = FlexAlign::Center, .gap = 4.0F});
+          auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 4.0F, .width = 320.0F});
           controls->addChild(ui::button({
               .glyph = "chevron-left",
               .variant = ButtonVariant::Ghost,
@@ -5853,62 +5853,43 @@ namespace mpdplayer {
               .onClick = [cycleBuiltin] { cycleBuiltin(1); },
               .configure = [](Button& button) { button.setTabStop(false); },
           }));
-          settingsRow(cardBody, "Builtin palette", "Switches the color mode to Builtin.",
-                      endControl(std::move(controls)));
+          settingsRow(cardBody, "Builtin palette", "Switches the color mode to Builtin.", std::move(controls));
         }
         {
-          auto controls = ui::row({.align = FlexAlign::Center, .gap = 8.0F});
+          // Live-apply: a complete #RRGGBB (with or without '#') applies
+          // immediately; clearing the field removes the override.
+          // Incomplete input keeps the previously applied accent.
+          auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
           controls->addChild(ui::input({
               .value = m_accentText,
               .placeholder = "#RRGGBB",
-              .width = 110.0F,
+              .width = 180.0F,
               .height = Style::controlHeight,
-              .onChange = [this](const std::string& text) { m_accentText = text; },
-          }));
-          controls->addChild(ui::button({
-              .text = "Apply",
-              .variant = ButtonVariant::Primary,
-              .tooltip = "Use this hex color as the primary accent in every palette mode",
-              .minHeight = Style::controlHeightSm,
-              .styleRadius = Style::radiusMd,
-              .onClick = [this] {
-                std::string value = m_accentText;
-                const auto first = value.find_first_not_of(" \t");
-                const auto last = value.find_last_not_of(" \t");
-                value = first == std::string::npos ? std::string{} : value.substr(first, last - first + 1);
-                if (!value.empty() && value.front() != '#') {
+              .onChange = [this](const std::string& text) {
+                m_accentText = text;
+                const auto first = text.find_first_not_of(" \t");
+                if (first == std::string::npos) {
+                  setAppearanceAccent("");
+                  return;
+                }
+                const auto last = text.find_last_not_of(" \t");
+                std::string value = text.substr(first, last - first + 1);
+                if (value.front() != '#') {
                   value = "#" + value;
                 }
                 Color parsed;
                 if (value.size() == 7 && tryParseHexColor(value, parsed)) {
-                  m_appearanceNote = "Accent applied.";
                   setAppearanceAccent(value);
-                } else {
-                  m_appearanceNote = "Invalid color — use #RRGGBB.";
-                  requestRebuild();
                 }
               },
-              .configure = [](Button& button) { button.setTabStop(false); },
-          }));
-          controls->addChild(ui::button({
-              .text = "Clear",
-              .enabled = !m_accentText.empty(),
-              .variant = ButtonVariant::Ghost,
-              .tooltip = "Remove the accent override and use the palette primary",
-              .minHeight = Style::controlHeightSm,
-              .styleRadius = Style::radiusMd,
-              .onClick = [this] {
-                m_appearanceNote.clear();
-                setAppearanceAccent("");
-              },
-              .configure = [](Button& button) { button.setTabStop(false); },
           }));
           settingsRow(cardBody, "Accent color",
-                      "Overrides the primary color in every palette mode. Clear to use the palette default.",
+                      "Overrides the primary color in every palette mode; applies as you type a "
+                      "complete #RRGGBB. Clearing the field restores the palette default.",
                       std::move(controls));
         }
         {
-          auto controls = ui::row({.align = FlexAlign::Center, .gap = 8.0F});
+          auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
           controls->addChild(ui::button({
               .text = "Import…",
               .glyph = "download",
@@ -6011,7 +5992,7 @@ namespace mpdplayer {
               : std::format("Active file: {}.json", m_appearanceCustom);
           settingsRow(cardBody, "Custom palette",
                       "Palette JSON in the Noctalia format (v1/v2). Missing roles fall back to the builtin base.",
-                      endControl(std::move(controls)));
+                      std::move(controls));
           settingsCaption(cardBody, customSubtitle.c_str());
         }
         settingsRow(cardBody, "In-app window controls",

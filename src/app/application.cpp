@@ -1239,8 +1239,9 @@ namespace mpdplayer {
               (m_appearanceCustom.ends_with(".json") ? m_appearanceCustom : m_appearanceCustom + ".json");
         }
       }
-      if (!m_accentText.empty()) {
-        request.accent = m_accentText;
+      if (const auto accent = getSetting("appearance.accent");
+          accent.has_value() && !accent->empty()) {
+        request.accent = *accent;
       }
       switch (m_portalAppearance.scheme()) {
       case PortalColorScheme::Light: request.systemLight = true; break;
@@ -3714,9 +3715,10 @@ namespace mpdplayer {
   }
 
   void Application::setAppearanceAccent(const std::string& value) {
+    // No rebuild: the palette watcher applies accent changes live via
+    // setPalette(); rebuilding would also drop input focus mid-typing.
     m_accentText = value;
     setSetting("appearance.accent", value);
-    requestRebuild();
   }
 
   void Application::setAppearanceCustom(const std::string& name) {

@@ -638,8 +638,10 @@ namespace mpdplayer {
     std::string effectiveBuiltin = m_builtinName;
     switch (request.mode) {
     case AppearanceRequest::Mode::System:
+      // The portal only reports light/dark; resolve through the Ayu
+      // builtin pair (the app's default palette family).
       effectivePath.clear();
-      effectiveBuiltin.clear();
+      effectiveBuiltin = "Ayu";
       break;
     case AppearanceRequest::Mode::Builtin:
       effectivePath.clear();
