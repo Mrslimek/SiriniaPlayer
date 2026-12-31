@@ -3321,6 +3321,55 @@ namespace mpdplayer {
         .height = h,
     });
 
+    // Optional in-app titlebar with window controls (Settings ->
+    // Appearance). Shown only when enabled, for compositors that draw
+    // no server-side decorations (e.g. GNOME/mutter).
+    if (m_windowControls) {
+      auto titlebar = ui::row({
+          .align = FlexAlign::Center,
+          .gap = 8.0F,
+          .paddingH = 12.0F,
+          .fill = colorSpecFromRole(ColorRole::SurfaceContainerLow),
+          .height = 40.0F,
+      });
+      Flex* titlebarRaw = titlebar.get();
+      titlebarRaw->addChild(ui::glyph({
+          .glyph = "music",
+          .glyphSize = 18.0F,
+          .color = colorSpecFromRole(ColorRole::Primary),
+      }));
+      titlebarRaw->addChild(ui::label({
+          .text = "Sirinia",
+          .fontSize = Style::fontSizeBody,
+          .fontWeight = FontWeight::Medium,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .flexGrow = 1.0F,
+      }));
+      const auto windowButton = [this](const char* glyph, const char* tooltip,
+                                       void (ToplevelSurface::*action)()) {
+        return ui::button({
+            .glyph = glyph,
+            .glyphSize = 18.0F,
+            .variant = ButtonVariant::Ghost,
+            .tooltip = tooltip,
+            .minWidth = 36.0F,
+            .minHeight = 36.0F,
+            .styleRadius = Style::radiusSm,
+            .onClick = [this, action] {
+              if (m_surface != nullptr) {
+                (m_surface.get()->*action)();
+              }
+            },
+            .configure = [](Button& button) { button.setTabStop(false); },
+        });
+      };
+      titlebarRaw->addChild(windowButton("minus", "Minimize window", &ToplevelSurface::minimize));
+      titlebarRaw->addChild(windowButton("maximize", "Maximize/restore window", &ToplevelSurface::toggleMaximized));
+      titlebarRaw->addChild(windowButton("x", "Close window", &ToplevelSurface::close));
+      main->addChild(std::move(titlebar));
+      main->addChild(ui::separator({.orientation = SeparatorOrientation::HorizontalRule}));
+    }
+
     // Body: sidebar + content.
     auto body = ui::row({
         .align = FlexAlign::Stretch,
@@ -5073,25 +5122,6 @@ namespace mpdplayer {
             .onClick = [this] { toggleQueueView(); },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
-        if (m_windowControls && m_surface != nullptr) {
-          const auto windowButton = [this](const char* glyph, const char* tooltip,
-                                           void (ToplevelSurface::*action)()) {
-            return ui::button({
-                .glyph = glyph,
-                .glyphSize = 18.0F,
-                .variant = ButtonVariant::Ghost,
-                .tooltip = tooltip,
-                .minWidth = 36.0F,
-                .minHeight = 36.0F,
-                .styleRadius = Style::radiusMd,
-                .onClick = [this, action] { (m_surface.get()->*action)(); },
-                .configure = [](Button& button) { button.setTabStop(false); },
-            });
-          };
-          rightZone->addChild(windowButton("minus", "Minimize window", &ToplevelSurface::minimize));
-          rightZone->addChild(windowButton("maximize", "Maximize/restore window", &ToplevelSurface::toggleMaximized));
-          rightZone->addChild(windowButton("x", "Close window", &ToplevelSurface::close));
-        }
         bar->addChild(std::move(rightZone));
         playbackWrap->addChild(std::move(bar));
         Node* wrapRaw = playbackWrap.get();
@@ -5985,7 +6015,7 @@ namespace mpdplayer {
           settingsCaption(cardBody, customSubtitle.c_str());
         }
         settingsRow(cardBody, "In-app window controls",
-                    "Show minimize / maximize / close buttons at the right end of the playback bar. "
+                    "Show a titlebar with minimize / maximize / close buttons at the top right. "
                     "For compositors without window decorations (e.g. GNOME).",
                     toggleControl(m_windowControls, [this](bool enabled) { setWindowControlsEnabled(enabled); }));
         if (!m_appearanceNote.empty()) {
