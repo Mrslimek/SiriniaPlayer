@@ -496,6 +496,15 @@ namespace mpdplayer {
 
   } // namespace
 
+  std::vector<std::string> builtinPaletteNames() {
+    std::vector<std::string> names;
+    names.reserve(kBuiltinPalettes.size());
+    for (const auto& palette : kBuiltinPalettes) {
+      names.emplace_back(palette.name);
+    }
+    return names;
+  }
+
   std::optional<Palette> parseNoctaliaPalette(std::string_view json, bool light) {
     const auto version = jsonVersion(json);
     if (!version.has_value() || *version < 1 || *version > 2) {

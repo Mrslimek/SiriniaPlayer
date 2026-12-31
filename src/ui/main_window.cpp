@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <format>
 #include <linux/input-event-codes.h>
@@ -5072,6 +5073,25 @@ namespace mpdplayer {
             .onClick = [this] { toggleQueueView(); },
             .configure = [](Button& button) { button.setTabStop(false); },
         }));
+        if (m_windowControls && m_surface != nullptr) {
+          const auto windowButton = [this](const char* glyph, const char* tooltip,
+                                           void (ToplevelSurface::*action)()) {
+            return ui::button({
+                .glyph = glyph,
+                .glyphSize = 18.0F,
+                .variant = ButtonVariant::Ghost,
+                .tooltip = tooltip,
+                .minWidth = 36.0F,
+                .minHeight = 36.0F,
+                .styleRadius = Style::radiusMd,
+                .onClick = [this, action] { (m_surface.get()->*action)(); },
+                .configure = [](Button& button) { button.setTabStop(false); },
+            });
+          };
+          rightZone->addChild(windowButton("minus", "Minimize window", &ToplevelSurface::minimize));
+          rightZone->addChild(windowButton("maximize", "Maximize/restore window", &ToplevelSurface::toggleMaximized));
+          rightZone->addChild(windowButton("x", "Close window", &ToplevelSurface::close));
+        }
         bar->addChild(std::move(rightZone));
         playbackWrap->addChild(std::move(bar));
         Node* wrapRaw = playbackWrap.get();
@@ -5197,7 +5217,7 @@ namespace mpdplayer {
           ? std::format("{}:{}", m_playback.serverHost, m_playback.serverPort)
           : (m_playback.serverHost.empty() ? "—" : m_playback.serverHost);
       const std::string versionText = m_playback.serverVersion.empty() ? "—" : m_playback.serverVersion;
-      if (m_settingsSection < 0 || m_settingsSection > 4) {
+      if (m_settingsSection < 0 || m_settingsSection > 5) {
         m_settingsSection = 0;
       }
 
@@ -5727,6 +5747,250 @@ namespace mpdplayer {
                         },
                         .configure = [](Button& button) { button.setTabStop(false); },
                     })));
+      }
+
+      section("Appearance", "palette");
+      {
+        Flex* cardBody = card("Theme");
+        const int modeIndex = m_appearanceMode == "system" ? 1
+            : m_appearanceMode == "builtin"               ? 2
+            : m_appearanceMode == "custom"                ? 3
+                                                          : 0;
+        settingsRow(cardBody, "Color mode",
+                    "Noctalia follows the shell theme; System follows the desktop light/dark setting; "
+                    "Builtin and Custom use the palette below.",
+                    ui::segmented({
+                        .options = std::vector<ui::SegmentedOption>{{.label = "Noctalia"},
+                                                                      {.label = "System"},
+                                                                      {.label = "Builtin"},
+                                                                      {.label = "Custom"}},
+                        .selectedIndex = static_cast<std::size_t>(modeIndex),
+                        .fontSize = Style::fontSizeBody,
+                        .compact = true,
+                        .surfaceRole = ColorRole::SurfaceContainerHigh,
+                        .onChange = [this](std::size_t index) {
+                          setAppearanceMode(index == 1   ? "system"
+                                            : index == 2 ? "builtin"
+                                            : index == 3 ? "custom"
+                                                         : "noctalia");
+                        },
+                    }));
+        {
+          const std::vector<std::string> names = builtinPaletteNames();
+          int builtinIndex = 0;
+          for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+            if (names[static_cast<std::size_t>(i)] == m_appearanceBuiltin) {
+              builtinIndex = i;
+            }
+          }
+          const auto cycleBuiltin = [this, names](int delta) {
+            if (names.empty()) {
+              return;
+            }
+            int current = 0;
+            for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+              if (names[static_cast<std::size_t>(i)] == m_appearanceBuiltin) {
+                current = i;
+              }
+            }
+            const int count = static_cast<int>(names.size());
+            setAppearanceBuiltin(names[static_cast<std::size_t>((current + delta + count) % count)]);
+          };
+          auto controls = ui::row({.align = FlexAlign::Center, .gap = 4.0F});
+          controls->addChild(ui::button({
+              .glyph = "chevron-left",
+              .variant = ButtonVariant::Ghost,
+              .tooltip = "Previous builtin palette",
+              .minHeight = Style::controlHeightSm,
+              .styleRadius = Style::radiusMd,
+              .onClick = [cycleBuiltin] { cycleBuiltin(-1); },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          controls->addChild(ui::label({
+              .text = names.empty() ? "—" : names[static_cast<std::size_t>(builtinIndex)],
+              .fontSize = Style::fontSizeBody,
+              .fontWeight = FontWeight::Medium,
+              .color = colorSpecFromRole(ColorRole::OnSurface),
+              .minWidth = 120.0F,
+              .textAlign = TextAlign::Center,
+          }));
+          controls->addChild(ui::button({
+              .glyph = "chevron-right",
+              .variant = ButtonVariant::Ghost,
+              .tooltip = "Next builtin palette",
+              .minHeight = Style::controlHeightSm,
+              .styleRadius = Style::radiusMd,
+              .onClick = [cycleBuiltin] { cycleBuiltin(1); },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          settingsRow(cardBody, "Builtin palette", "Switches the color mode to Builtin.",
+                      endControl(std::move(controls)));
+        }
+        {
+          auto controls = ui::row({.align = FlexAlign::Center, .gap = 8.0F});
+          controls->addChild(ui::input({
+              .value = m_accentText,
+              .placeholder = "#RRGGBB",
+              .width = 110.0F,
+              .height = Style::controlHeight,
+              .onChange = [this](const std::string& text) { m_accentText = text; },
+          }));
+          controls->addChild(ui::button({
+              .text = "Apply",
+              .variant = ButtonVariant::Primary,
+              .tooltip = "Use this hex color as the primary accent in every palette mode",
+              .minHeight = Style::controlHeightSm,
+              .styleRadius = Style::radiusMd,
+              .onClick = [this] {
+                std::string value = m_accentText;
+                const auto first = value.find_first_not_of(" \t");
+                const auto last = value.find_last_not_of(" \t");
+                value = first == std::string::npos ? std::string{} : value.substr(first, last - first + 1);
+                if (!value.empty() && value.front() != '#') {
+                  value = "#" + value;
+                }
+                Color parsed;
+                if (value.size() == 7 && tryParseHexColor(value, parsed)) {
+                  m_appearanceNote = "Accent applied.";
+                  setAppearanceAccent(value);
+                } else {
+                  m_appearanceNote = "Invalid color — use #RRGGBB.";
+                  requestRebuild();
+                }
+              },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          controls->addChild(ui::button({
+              .text = "Clear",
+              .enabled = !m_accentText.empty(),
+              .variant = ButtonVariant::Ghost,
+              .tooltip = "Remove the accent override and use the palette primary",
+              .minHeight = Style::controlHeightSm,
+              .styleRadius = Style::radiusMd,
+              .onClick = [this] {
+                m_appearanceNote.clear();
+                setAppearanceAccent("");
+              },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          settingsRow(cardBody, "Accent color",
+                      "Overrides the primary color in every palette mode. Clear to use the palette default.",
+                      std::move(controls));
+        }
+        {
+          auto controls = ui::row({.align = FlexAlign::Center, .gap = 8.0F});
+          controls->addChild(ui::button({
+              .text = "Import…",
+              .glyph = "download",
+              .variant = ButtonVariant::Default,
+              .tooltip = "Import a palette JSON file (Noctalia format v1/v2)",
+              .minHeight = Style::controlHeightSm,
+              .styleRadius = Style::radiusMd,
+              .onClick = [this] {
+                m_folderChooser.chooseFile("Choose a palette JSON file", (siriniaConfigDir() / "palettes").string(),
+                                           [this](const std::string& path) {
+                                             if (path.empty()) {
+                                               return;
+                                             }
+                                             std::error_code ec;
+                                             const std::filesystem::path destDir = siriniaConfigDir() / "palettes";
+                                             std::filesystem::create_directories(destDir, ec);
+                                             const std::filesystem::path dest =
+                                                 destDir / std::filesystem::path(path).filename();
+                                             std::filesystem::copy_file(path, dest,
+                                                                        std::filesystem::copy_options::overwrite_existing, ec);
+                                             if (ec) {
+                                               m_appearanceNote = "Import failed: could not copy the file.";
+                                               requestRebuild();
+                                               return;
+                                             }
+                                             m_appearanceNote = "Imported palette file.";
+                                             setAppearanceCustom(dest.stem().string());
+                                           });
+              },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          controls->addChild(ui::button({
+              .text = "Export",
+              .glyph = "upload",
+              .variant = ButtonVariant::Ghost,
+              .tooltip = "Save the current palette as palettes/exported.json",
+              .minHeight = Style::controlHeightSm,
+              .styleRadius = Style::radiusMd,
+              .onClick = [this] {
+                struct ExportField {
+                  ColorRole role;
+                  Color Palette::*member;
+                };
+                static constexpr ExportField kFields[] = {
+                    {ColorRole::Primary, &Palette::primary},
+                    {ColorRole::OnPrimary, &Palette::onPrimary},
+                    {ColorRole::Secondary, &Palette::secondary},
+                    {ColorRole::OnSecondary, &Palette::onSecondary},
+                    {ColorRole::Tertiary, &Palette::tertiary},
+                    {ColorRole::OnTertiary, &Palette::onTertiary},
+                    {ColorRole::Error, &Palette::error},
+                    {ColorRole::OnError, &Palette::onError},
+                    {ColorRole::Surface, &Palette::surface},
+                    {ColorRole::OnSurface, &Palette::onSurface},
+                    {ColorRole::SurfaceContainer, &Palette::surfaceContainer},
+                    {ColorRole::OnSurfaceVariant, &Palette::onSurfaceVariant},
+                    {ColorRole::OutlineVariant, &Palette::outlineVariant},
+                    {ColorRole::Hover, &Palette::hover},
+                    {ColorRole::OnHover, &Palette::onHover},
+                };
+                const auto channel = [](float value) {
+                  return static_cast<int>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
+                };
+                std::string json = "{\"version\":2,\"";
+                json += isResolvedLightTheme() ? "light" : "dark";
+                json += "\":{";
+                bool firstField = true;
+                for (const auto& field : kFields) {
+                  const Color color = palette.*field.member;
+                  char hex[16];
+                  std::snprintf(hex, sizeof(hex), "#%02X%02X%02X", channel(color.r), channel(color.g),
+                                channel(color.b));
+                  if (!firstField) {
+                    json += ',';
+                  }
+                  json += '"';
+                  json += colorRoleToken(field.role);
+                  json += "\":\"";
+                  json += hex;
+                  json += '"';
+                  firstField = false;
+                }
+                json += "}}";
+                std::error_code ec;
+                const std::filesystem::path destDir = siriniaConfigDir() / "palettes";
+                std::filesystem::create_directories(destDir, ec);
+                std::ofstream out(destDir / "exported.json", std::ios::binary | std::ios::trunc);
+                if (!out) {
+                  m_appearanceNote = "Export failed: could not write the file.";
+                } else {
+                  out << json << '\n';
+                  m_appearanceNote = "Exported the current palette to palettes/exported.json — Import it to use it.";
+                }
+                requestRebuild();
+              },
+              .configure = [](Button& button) { button.setTabStop(false); },
+          }));
+          const std::string customSubtitle = m_appearanceCustom.empty()
+              ? "None imported."
+              : std::format("Active file: {}.json", m_appearanceCustom);
+          settingsRow(cardBody, "Custom palette",
+                      "Palette JSON in the Noctalia format (v1/v2). Missing roles fall back to the builtin base.",
+                      endControl(std::move(controls)));
+          settingsCaption(cardBody, customSubtitle.c_str());
+        }
+        settingsRow(cardBody, "In-app window controls",
+                    "Show minimize / maximize / close buttons at the right end of the playback bar. "
+                    "For compositors without window decorations (e.g. GNOME).",
+                    toggleControl(m_windowControls, [this](bool enabled) { setWindowControlsEnabled(enabled); }));
+        if (!m_appearanceNote.empty()) {
+          settingsCaption(cardBody, m_appearanceNote.c_str());
+        }
       }
 
       section("Keybindings", "keyboard");

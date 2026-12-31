@@ -118,6 +118,9 @@ namespace mpdplayer {
   // merging across sources). Persisted as `backend.kind`.
   enum class BackendKind : std::uint8_t { Mpd, Local, Mock };
 
+  // Sirinia's user config directory ($XDG_CONFIG_HOME/sirinia).
+  [[nodiscard]] std::filesystem::path siriniaConfigDir();
+
   // Debug mode (--debug): all configuration/state lives in memory
   // only; nothing is read from or written to the user's settings.
   void enableDebugMode();
@@ -141,6 +144,11 @@ namespace mpdplayer {
     [[nodiscard]] std::string artPathForArtist(const std::string& name);
     void requestArtistArtwork(const std::string& name);
     void setArtistImagesEnabled(bool enabled);
+    void setAppearanceMode(const std::string& mode);
+    void setAppearanceBuiltin(const std::string& name);
+    void setAppearanceAccent(const std::string& value);
+    void setAppearanceCustom(const std::string& name);
+    void setWindowControlsEnabled(bool enabled);
     // Settings → MPD stream hint values (`mpd.streamPort` /
     // `mpd.streamPath`): commit on Enter/focus-loss, revert on invalid.
     void commitStreamPort(const std::string& text);
@@ -692,6 +700,14 @@ namespace mpdplayer {
     unsigned m_streamPort = 8000;
     std::string m_streamPath = "mpd.flac";
     std::string m_streamPortText = "8000";
+    // Appearance settings (config.toml [appearance]); the palette
+    // watcher reads these through its provider each poll.
+    std::string m_appearanceMode = "noctalia";
+    std::string m_appearanceBuiltin = "Ayu";
+    std::string m_appearanceCustom;
+    std::string m_accentText;
+    std::string m_appearanceNote;
+    bool m_windowControls = false;
     std::string m_streamPathText = "mpd.flac";
     std::string m_streamSettingsError;
     Input* m_streamPortInput = nullptr;

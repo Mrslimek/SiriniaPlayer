@@ -52,6 +52,15 @@ namespace mpdplayer {
   }
 
   void FolderChooser::chooseDirectory(const std::string& title, const std::string& initialDir, Callback callback) {
+    choose(title, initialDir, true, std::move(callback));
+  }
+
+  void FolderChooser::chooseFile(const std::string& title, const std::string& initialDir, Callback callback) {
+    choose(title, initialDir, false, std::move(callback));
+  }
+
+  void FolderChooser::choose(const std::string& title, const std::string& initialDir, bool directory,
+                             Callback callback) {
     {
       std::scoped_lock lock(m_mutex);
       if (m_callback) {
@@ -89,7 +98,7 @@ namespace mpdplayer {
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(FALSE));
-    g_variant_builder_add(&options, "{sv}", "directory", g_variant_new_boolean(TRUE));
+    g_variant_builder_add(&options, "{sv}", "directory", g_variant_new_boolean(directory ? TRUE : FALSE));
     g_variant_builder_add(&options, "{sv}", "title", g_variant_new_string(title.c_str()));
     g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token.c_str()));
     if (!initialDir.empty()) {

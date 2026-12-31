@@ -1025,6 +1025,8 @@ namespace mpdplayer {
 
   bool debugModeEnabled() { return g_debugMode; }
 
+  std::filesystem::path siriniaConfigDir() { return configDir(); }
+
   Application::Application() {
     m_browseKind = backendKindFromSetting();
     m_localMusicDir = loadLocalMusicDirSetting();
@@ -1165,6 +1167,11 @@ namespace mpdplayer {
     m_artistImagesEnabled = loadArtistImagesEnabled();
     m_artistArtwork.setEnabled(m_artistImagesEnabled);
     m_sidebarWidth = loadSidebarWidthSetting();
+    m_appearanceMode = getSetting("appearance.mode").value_or("noctalia");
+    m_appearanceBuiltin = getSetting("appearance.builtin").value_or("Ayu");
+    m_appearanceCustom = getSetting("appearance.custom").value_or("");
+    m_accentText = getSetting("appearance.accent").value_or("");
+    m_windowControls = getSetting("appearance.windowControls").value_or("0") == "1";
     std::weak_ptr<void> artistGuard = m_aliveGuard;
     m_artistArtwork.setCallback([this, guard = artistGuard](ArtistArtworkUpdate update) mutable {
       DeferredCall::callLater([this, guard, update = std::move(update)]() mutable {
@@ -1220,22 +1227,20 @@ namespace mpdplayer {
     // settings (Settings -> Appearance) override the Noctalia source.
     m_paletteWatcher.setAppearanceProvider([this] {
       AppearanceRequest request;
-      const std::string mode = getSetting("appearance.mode").value_or("");
-      if (mode == "system") {
+      if (m_appearanceMode == "system") {
         request.mode = AppearanceRequest::Mode::System;
-      } else if (mode == "builtin") {
+      } else if (m_appearanceMode == "builtin") {
         request.mode = AppearanceRequest::Mode::Builtin;
-        request.builtin = getSetting("appearance.builtin").value_or("Ayu");
-      } else if (mode == "custom") {
+        request.builtin = m_appearanceBuiltin;
+      } else if (m_appearanceMode == "custom") {
         request.mode = AppearanceRequest::Mode::Custom;
-        const std::string name = getSetting("appearance.custom").value_or("");
-        if (!name.empty()) {
-          request.customPath = configDir() / "palettes" / (name.ends_with(".json") ? name : name + ".json");
+        if (!m_appearanceCustom.empty()) {
+          request.customPath = configDir() / "palettes" /
+              (m_appearanceCustom.ends_with(".json") ? m_appearanceCustom : m_appearanceCustom + ".json");
         }
       }
-      if (const auto accent = getSetting("appearance.accent");
-          accent.has_value() && !accent->empty()) {
-        request.accent = *accent;
+      if (!m_accentText.empty()) {
+        request.accent = m_accentText;
       }
       switch (m_portalAppearance.scheme()) {
       case PortalColorScheme::Light: request.systemLight = true; break;
@@ -3689,6 +3694,42 @@ namespace mpdplayer {
     m_artistImagesEnabled = enabled;
     m_artistArtwork.setEnabled(enabled);
     saveArtistImagesEnabled(enabled);
+    requestRebuild();
+  }
+
+  void Application::setAppearanceMode(const std::string& mode) {
+    m_appearanceMode = mode;
+    setSetting("appearance.mode", mode);
+    requestRebuild();
+  }
+
+  void Application::setAppearanceBuiltin(const std::string& name) {
+    m_appearanceBuiltin = name;
+    setSetting("appearance.builtin", name);
+    if (m_appearanceMode != "builtin") {
+      m_appearanceMode = "builtin";
+      setSetting("appearance.mode", "builtin");
+    }
+    requestRebuild();
+  }
+
+  void Application::setAppearanceAccent(const std::string& value) {
+    m_accentText = value;
+    setSetting("appearance.accent", value);
+    requestRebuild();
+  }
+
+  void Application::setAppearanceCustom(const std::string& name) {
+    m_appearanceCustom = name;
+    setSetting("appearance.custom", name);
+    m_appearanceMode = "custom";
+    setSetting("appearance.mode", "custom");
+    requestRebuild();
+  }
+
+  void Application::setWindowControlsEnabled(bool enabled) {
+    m_windowControls = enabled;
+    setSetting("appearance.windowControls", enabled ? "1" : "0");
     requestRebuild();
   }
 

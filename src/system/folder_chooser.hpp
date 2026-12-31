@@ -25,9 +25,11 @@ namespace mpdplayer {
     FolderChooser& operator=(const FolderChooser&) = delete;
 
     void chooseDirectory(const std::string& title, const std::string& initialDir, Callback callback);
+    void chooseFile(const std::string& title, const std::string& initialDir, Callback callback);
     void pump();
 
   private:
+    void choose(const std::string& title, const std::string& initialDir, bool directory, Callback callback);
     static void onResponse(GDBusConnection* connection, const char* senderName, const char* objectPath,
                            const char* interfaceName, const char* signalName, GVariant* parameters, void* userData);
     static void onCallDone(GObject* source, GAsyncResult* result, void* userData);

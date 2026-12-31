@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mpdplayer {
 
@@ -26,6 +27,9 @@ namespace mpdplayer {
   // built-in palette for the resolved light/dark mode, so the app
   // follows mode switches instead of freezing on a stale palette
   // (or starting from the lib's all-black default).
+  // Names of the builtin palettes embedded from upstream (for pickers).
+  [[nodiscard]] std::vector<std::string> builtinPaletteNames();
+
   // Sirinia's own appearance choice, layered over the Noctalia watcher.
   // Mode::Noctalia keeps the shell-driven behavior exactly as before;
   // other modes override palette selection while light/dark still comes
