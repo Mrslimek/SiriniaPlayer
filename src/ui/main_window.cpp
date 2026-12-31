@@ -4,6 +4,7 @@
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "core/deferred_call.h"
+#include "core/log.h"
 #include "render/core/renderer.h"
 #include "render/scene/input_area.h"
 #include "ui/builders.h"
@@ -3195,7 +3196,10 @@ namespace mpdplayer {
     static constexpr const char* kSectionNames[] = {"Source", "Appearance", "Keybindings",
                                                     "Network", "Sidebar", "About"};
     const int index = std::clamp(m_settingsSection, 0, static_cast<int>(std::size(kSectionNames)) - 1);
-    m_settingsTitle->setText(std::format("Settings - {}", kSectionNames[index]));
+    const std::string title = std::format("Settings - {}", kSectionNames[index]);
+    static constexpr Logger kTitleLog("settings");
+    kTitleLog.debug("settings title -> {}", title);
+    m_settingsTitle->setText(title);
   }
 
   void Application::onSettingsResetClicked() {
@@ -5258,6 +5262,8 @@ namespace mpdplayer {
             flex.setBorder(colorSpecFromRole(ColorRole::OutlineVariant), Style::borderWidth);
           },
       });
+      m_settingsTitle = nullptr;
+      m_settingsResetButton = nullptr;
       auto dialogHeader = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
       dialogHeader->addChild(ui::glyph({
           .glyph = "settings",
@@ -5318,8 +5324,6 @@ namespace mpdplayer {
       m_settingsHeadings.clear();
       m_settingsNavButtons.clear();
       m_settingsSearchInput = nullptr;
-      m_settingsTitle = nullptr;
-      m_settingsResetButton = nullptr;
       m_settingsResetArmed = false;
       m_streamPortInput = nullptr;
       m_streamPathInput = nullptr;

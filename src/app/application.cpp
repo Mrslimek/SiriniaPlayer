@@ -5135,6 +5135,8 @@ namespace mpdplayer {
     }
     m_settingsDialogOpen = false;
     m_settingsResetArmed = false;
+    m_settingsTitle = nullptr;
+    m_settingsResetButton = nullptr;
     requestRebuild();
   }
 
