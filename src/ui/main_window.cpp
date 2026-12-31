@@ -3113,6 +3113,7 @@ namespace mpdplayer {
         node->setParticipatesInLayout(shown);
       }
     };
+    updateSettingsTitle();
     std::string query = m_settingsQuery;
     for (char& c : query) {
       c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -3183,11 +3184,51 @@ namespace mpdplayer {
     }
   }
 
+  void Application::updateSettingsTitle() {
+    if (m_settingsTitle == nullptr) {
+      return;
+    }
+    if (!m_settingsQuery.empty()) {
+      m_settingsTitle->setText("Settings - Search results");
+      return;
+    }
+    static constexpr const char* kSectionNames[] = {"Source", "Appearance", "Keybindings",
+                                                    "Network", "Sidebar", "About"};
+    const int index = std::clamp(m_settingsSection, 0, static_cast<int>(std::size(kSectionNames)) - 1);
+    m_settingsTitle->setText(std::format("Settings - {}", kSectionNames[index]));
+  }
+
+  void Application::onSettingsResetClicked() {
+    if (m_settingsResetButton == nullptr) {
+      return;
+    }
+    if (!m_settingsResetArmed) {
+      m_settingsResetArmed = true;
+      m_settingsResetButton->setText("Click again to confirm");
+      m_settingsResetButton->setVariant(ButtonVariant::Destructive);
+      return;
+    }
+    disarmSettingsReset();
+    resetAppearanceSettings();
+  }
+
+  void Application::disarmSettingsReset() {
+    if (!m_settingsResetArmed) {
+      return;
+    }
+    m_settingsResetArmed = false;
+    if (m_settingsResetButton != nullptr) {
+      m_settingsResetButton->setText("Reset All Settings");
+      m_settingsResetButton->setVariant(ButtonVariant::Default);
+    }
+  }
+
   void Application::selectSettingsSection(int index) {
     if (index < 0 || index >= static_cast<int>(m_settingsPages.size())) {
       return;
     }
     m_settingsSection = index;
+    disarmSettingsReset();
     clearSettingsSearch();
     applySettingsSearch();
     if (m_settingsBodyScroll != nullptr) {
@@ -5223,6 +5264,7 @@ namespace mpdplayer {
           .color = colorSpecFromRole(ColorRole::Primary),
       }));
       dialogHeader->addChild(ui::label({
+          .out = &m_settingsTitle,
           .text = "Settings",
           .fontSize = Style::fontSizeTitle,
           .fontWeight = FontWeight::SemiBold,
@@ -5232,15 +5274,19 @@ namespace mpdplayer {
           .configure = [](Label& label) { label.setUseMarkup(false); },
       }));
       dialogHeader->addChild(ui::button({
+          .out = &m_settingsResetButton,
           .text = "Reset All Settings",
           .glyph = "refresh",
           .variant = ButtonVariant::Default,
           .tooltip = "Reset appearance settings to defaults",
           .minHeight = Style::controlHeightSm,
           .styleRadius = Style::radiusMd,
-          .onClick = [this] { resetAppearanceSettings(); },
+          .onClick = [this] { onSettingsResetClicked(); },
           .configure = [](Button& button) { button.setTabStop(false); },
       }));
+      if (m_settingsResetButton != nullptr) {
+        m_settingsResetButton->setOnLeave([this] { disarmSettingsReset(); });
+      }
       dialogHeader->addChild(ui::button({
           .glyph = "x",
           .glyphSize = Style::baseGlyphSize,
@@ -5272,6 +5318,9 @@ namespace mpdplayer {
       m_settingsHeadings.clear();
       m_settingsNavButtons.clear();
       m_settingsSearchInput = nullptr;
+      m_settingsTitle = nullptr;
+      m_settingsResetButton = nullptr;
+      m_settingsResetArmed = false;
       m_streamPortInput = nullptr;
       m_streamPathInput = nullptr;
       m_settingsNoResults = nullptr;

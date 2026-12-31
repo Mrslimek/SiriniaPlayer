@@ -326,6 +326,9 @@ namespace mpdplayer {
     void registerSettingsRow(Node* node, int card, int page, const std::string& text);
     void applySettingsSearch();
     void selectSettingsSection(int index);
+    void updateSettingsTitle();
+    void onSettingsResetClicked();
+    void disarmSettingsReset();
     void clearSettingsSearch();
     void openSettingsDialog();
     void closeSettingsDialog();
@@ -657,6 +660,9 @@ namespace mpdplayer {
     std::vector<Flex*> m_settingsHeadings;
     std::vector<Button*> m_settingsNavButtons;
     Input* m_settingsSearchInput = nullptr;
+    Label* m_settingsTitle = nullptr;
+    Button* m_settingsResetButton = nullptr;
+    bool m_settingsResetArmed = false;
     // Name-prompt / confirm modal (playlist create, rename, save-as,
     // destructive confirms). One reusable dialog, purpose-driven.
     enum class PromptPurpose : std::uint8_t {

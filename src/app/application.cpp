@@ -5134,6 +5134,7 @@ namespace mpdplayer {
       return;
     }
     m_settingsDialogOpen = false;
+    m_settingsResetArmed = false;
     requestRebuild();
   }
 
