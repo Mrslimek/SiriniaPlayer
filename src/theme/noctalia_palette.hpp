@@ -3,7 +3,9 @@
 #include "ui/palette.h"
 
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace mpdplayer {
@@ -24,21 +26,38 @@ namespace mpdplayer {
   // built-in palette for the resolved light/dark mode, so the app
   // follows mode switches instead of freezing on a stale palette
   // (or starting from the lib's all-black default).
+  // Sirinia's own appearance choice, layered over the Noctalia watcher.
+  // Mode::Noctalia keeps the shell-driven behavior exactly as before;
+  // other modes override palette selection while light/dark still comes
+  // from the Noctalia mode (or the portal scheme for Mode::System).
+  struct AppearanceRequest {
+    enum class Mode { Noctalia, System, Builtin, Custom };
+    Mode mode = Mode::Noctalia;
+    std::string builtin;
+    std::filesystem::path customPath;
+    std::optional<std::string> accent;       // "#RRGGBB" primary override
+    std::optional<bool> systemLight;         // portal scheme; nullopt = no preference
+  };
+
   class NoctaliaPaletteWatcher {
   public:
+    using AppearanceProvider = std::function<AppearanceRequest()>;
+
+    void setAppearanceProvider(AppearanceProvider provider) { m_provider = std::move(provider); }
+
     // UI thread only. Returns true when a different palette was applied.
     bool poll();
 
   private:
     void resolve();
-    bool loadAndApply();
-    bool applyFallback();
+    bool loadAndApply(const std::optional<std::string>& accent);
 
+    AppearanceProvider m_provider;
     std::filesystem::path m_settingsPath;
     std::filesystem::path m_palettePath;
     std::string m_builtinName;
     std::filesystem::file_time_type m_settingsStamp{};
-    std::filesystem::file_time_type m_paletteStamp{};
+    std::string m_signature;
     bool m_light = false;
     bool m_polled = false;
   };

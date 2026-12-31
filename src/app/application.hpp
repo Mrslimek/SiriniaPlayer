@@ -12,6 +12,7 @@
 #include "render/render_context.h"
 #include "render/scene/input_dispatcher.h"
 #include "system/folder_chooser.hpp"
+#include "system/portal_appearance.hpp"
 #include "system/icon_resolver.hpp"
 #include "system/mpris_server.hpp"
 #include "ui/adapters.hpp"
@@ -465,6 +466,7 @@ namespace mpdplayer {
     FolderChooser m_folderChooser;
     bool m_localStreamPlayback = false; // opt-in; loaded from settings at startup
     NoctaliaPaletteWatcher m_paletteWatcher;
+    PortalAppearance m_portalAppearance;
 
     std::unique_ptr<ToplevelSurface> m_surface;
     std::unique_ptr<Node> m_sceneRoot;

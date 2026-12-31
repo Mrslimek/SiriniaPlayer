@@ -1215,8 +1215,36 @@ namespace mpdplayer {
       m_folderPath = folder;
       m_page = Page::Folders;
     }
-    // Apply the active Noctalia palette before the first build; the
-    // fallback from main() stays in place when there is none.
+    // Apply the active palette before the first build; the fallback
+    // from main() stays in place when there is none. Appearance
+    // settings (Settings -> Appearance) override the Noctalia source.
+    m_paletteWatcher.setAppearanceProvider([this] {
+      AppearanceRequest request;
+      const std::string mode = getSetting("appearance.mode").value_or("");
+      if (mode == "system") {
+        request.mode = AppearanceRequest::Mode::System;
+      } else if (mode == "builtin") {
+        request.mode = AppearanceRequest::Mode::Builtin;
+        request.builtin = getSetting("appearance.builtin").value_or("Ayu");
+      } else if (mode == "custom") {
+        request.mode = AppearanceRequest::Mode::Custom;
+        const std::string name = getSetting("appearance.custom").value_or("");
+        if (!name.empty()) {
+          request.customPath = configDir() / "palettes" / (name.ends_with(".json") ? name : name + ".json");
+        }
+      }
+      if (const auto accent = getSetting("appearance.accent");
+          accent.has_value() && !accent->empty()) {
+        request.accent = *accent;
+      }
+      switch (m_portalAppearance.scheme()) {
+      case PortalColorScheme::Light: request.systemLight = true; break;
+      case PortalColorScheme::Dark: request.systemLight = false; break;
+      case PortalColorScheme::NoPreference: break;
+      }
+      return request;
+    });
+    m_portalAppearance.start();
     m_paletteWatcher.poll();
     m_searchHistory = loadSearchHistoryFile();
     for (const KeyAction action : {KeyAction::TogglePause, KeyAction::Next, KeyAction::Previous,
@@ -1498,6 +1526,7 @@ namespace mpdplayer {
         if (m_playbackWorker != nullptr && m_playbackWorker != m_worker) {
           m_playbackWorker->requestRefresh();
         }
+        m_portalAppearance.poll();
         if (m_paletteWatcher.poll()) {
           applyIconColorScheme();
           m_rebuildRequested = true;

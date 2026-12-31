@@ -575,65 +575,86 @@ namespace mpdplayer {
     // wallpaper sources have no palette file: keep the fallback.
   }
 
-  bool NoctaliaPaletteWatcher::applyFallback() {
-    const Palette fallback = fallbackPalette(m_light);
-    setResolvedThemeLight(m_light);
-    if (fallback == palette) {
-      return false;
-    }
-    setPalette(fallback);
-    kLog.info("applied fallback palette ({})", m_light ? "light" : "dark");
-    return true;
-  }
-
-  bool NoctaliaPaletteWatcher::loadAndApply() {
+  bool NoctaliaPaletteWatcher::loadAndApply(const std::optional<std::string>& accent) {
+    const auto finish = [this, &accent](Palette candidate, const std::string& what) {
+      if (accent.has_value()) {
+        Color color;
+        if (tryParseHexColor(*accent, color)) {
+          candidate.primary = color;
+          const float luminance = 0.2126F * color.r + 0.7152F * color.g + 0.0722F * color.b;
+          candidate.onPrimary = luminance > 0.6F ? rgba(0.0F, 0.0F, 0.0F) : rgba(1.0F, 1.0F, 1.0F);
+        }
+      }
+      setResolvedThemeLight(m_light);
+      if (candidate == palette) {
+        return false;
+      }
+      setPalette(candidate);
+      kLog.info("applied {} palette ({})", what, m_light ? "light" : "dark");
+      return true;
+    };
     if (m_palettePath.empty()) {
       if (const auto builtin = builtinPalette(m_builtinName, m_light)) {
-        setResolvedThemeLight(m_light);
-        if (*builtin == palette) {
-          return false;
-        }
-        setPalette(*builtin);
-        kLog.info("applied builtin palette {} ({})", m_builtinName, m_light ? "light" : "dark");
-        return true;
+        return finish(*builtin, "builtin " + m_builtinName);
       }
-      return applyFallback();
+      return finish(fallbackPalette(m_light), "fallback");
     }
     const auto text = readFile(m_palettePath);
     if (!text.has_value()) {
-      return applyFallback();
+      return finish(fallbackPalette(m_light), "fallback");
     }
     const auto parsed = parseNoctaliaPalette(*text, m_light);
     if (!parsed.has_value()) {
-      kLog.warn("ignoring unusable Noctalia palette {}", m_palettePath.string());
-      return applyFallback();
+      kLog.warn("ignoring unusable palette {}", m_palettePath.string());
+      return finish(fallbackPalette(m_light), "fallback");
     }
-    setResolvedThemeLight(m_light);
-    if (*parsed == palette) {
-      return false;
-    }
-    setPalette(*parsed);
-    kLog.info("applied Noctalia palette {} ({})", m_palettePath.string(), m_light ? "light" : "dark");
-    return true;
+    return finish(*parsed, "palette " + m_palettePath.string());
   }
 
   bool NoctaliaPaletteWatcher::poll() {
     if (m_settingsPath.empty()) {
       m_settingsPath = stateNoctaliaDir() / "settings.toml";
     }
-    bool changed = false;
+    const AppearanceRequest request = m_provider ? m_provider() : AppearanceRequest{};
     const auto settingsStamp = stampOf(m_settingsPath);
     if (!m_polled || settingsStamp != m_settingsStamp) {
       m_settingsStamp = settingsStamp;
       resolve();
-      changed = loadAndApply();
-      m_paletteStamp = stampOf(m_palettePath);
-    } else if (!m_palettePath.empty()) {
-      const auto paletteStamp = stampOf(m_palettePath);
-      if (paletteStamp != m_paletteStamp) {
-        m_paletteStamp = paletteStamp;
-        changed = loadAndApply();
-      }
+    }
+    bool light = m_light;
+    if (request.mode == AppearanceRequest::Mode::System && request.systemLight.has_value()) {
+      light = *request.systemLight;
+    }
+    std::filesystem::path effectivePath = m_palettePath;
+    std::string effectiveBuiltin = m_builtinName;
+    switch (request.mode) {
+    case AppearanceRequest::Mode::System:
+      effectivePath.clear();
+      effectiveBuiltin.clear();
+      break;
+    case AppearanceRequest::Mode::Builtin:
+      effectivePath.clear();
+      effectiveBuiltin = request.builtin;
+      break;
+    case AppearanceRequest::Mode::Custom:
+      effectivePath = request.customPath;
+      effectiveBuiltin.clear();
+      break;
+    case AppearanceRequest::Mode::Noctalia:
+      break;
+    }
+    const auto paletteStamp = stampOf(effectivePath);
+    const std::string signature = std::to_string(static_cast<int>(request.mode)) + "|" + (light ? "1" : "0") +
+        "|" + effectiveBuiltin + "|" + effectivePath.string() +
+        "|" + std::to_string(paletteStamp.time_since_epoch().count()) +
+        "|" + std::to_string(settingsStamp.time_since_epoch().count()) + "|" + request.accent.value_or("");
+    bool changed = false;
+    if (!m_polled || signature != m_signature) {
+      m_signature = signature;
+      m_light = light;
+      m_palettePath = std::move(effectivePath);
+      m_builtinName = std::move(effectiveBuiltin);
+      changed = loadAndApply(request.accent);
     }
     m_polled = true;
     return changed;
