@@ -39,9 +39,9 @@ if not _noctalia_ui_gles2_dep.found()
   _noctalia_ui_gles2_dep = dependency('epoxy')
 endif
 
-if not _noctalia_ui_cc.has_header('stb/stb_image_resize2.h')
-  error('noctalia-ui: stb/stb_image_resize2.h not found')
-endif
+# stb_image_resize2.h / stb_image_write.h are vendored in third_party/stb/
+# (distros ship older stb without resize2); other stb headers still come
+# from the system include path.
 
 _noctalia_ui_system_dependencies = [
   dependency('wayland-client'),
@@ -229,7 +229,7 @@ endif
 
 # '.' adds both lib/ and its build directory, where the protocol headers above
 # are generated.
-_noctalia_ui_inc = include_directories('.')
+_noctalia_ui_inc = [include_directories('.'), include_directories('third_party', is_system: true)]
 
 noctalia_ui_lib = static_library('noctalia-ui',
   sources: _noctalia_ui_sources + _noctalia_ui_protocol_sources + noctalia_ui_protocol_headers,

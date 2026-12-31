@@ -20,7 +20,7 @@ add_project_arguments('-DSIRINIA_VERSION="' + meson.project_version() + '"', lan
 noctalia_ui_build_codecs = true
 subdir('lib')
 
-libmpdclient_dep = dependency('libmpdclient', version: '>=2.24')
+libmpdclient_dep = dependency('libmpdclient', version: '>=2.20')
 threads_dep = dependency('threads')
 libcurl_dep = dependency('libcurl')
 nlohmann_json_dep = dependency('nlohmann_json')
