@@ -40,7 +40,8 @@ namespace mpdplayer {
     std::string builtin;
     std::filesystem::path customPath;
     std::optional<std::string> accent;       // "#RRGGBB" primary override
-    std::optional<bool> systemLight;         // portal scheme; nullopt = no preference
+    std::optional<bool> systemLight;         // explicit scheme override (any mode)
+    std::optional<bool> portalLight;         // raw portal preference (fallback resolution)
   };
 
   class NoctaliaPaletteWatcher {
@@ -62,6 +63,7 @@ namespace mpdplayer {
     std::string m_builtinName;
     std::filesystem::file_time_type m_settingsStamp{};
     std::string m_signature;
+    std::optional<bool> m_noctaliaLight;
     bool m_light = false;
     bool m_polled = false;
   };

@@ -566,10 +566,14 @@ namespace mpdplayer {
     const auto text = readFile(m_settingsPath);
     if (!text.has_value()) {
       m_light = false;
+      m_noctaliaLight.reset();
       return;
     }
     const ThemeSettings settings = parseThemeSettings(*text);
     m_light = settings.mode == "light";
+    m_noctaliaLight = settings.mode == "light" ? std::optional<bool>(true)
+                        : settings.mode == "dark" ? std::optional<bool>(false)
+                                                  : std::nullopt;
     if (settings.source == "custom" && !settings.customPalette.empty()) {
       m_palettePath = configNoctaliaDir() / "palettes" / withJsonSuffix(settings.customPalette);
     } else if (settings.source == "community" && !settings.communityPalette.empty()) {
@@ -630,10 +634,14 @@ namespace mpdplayer {
       m_settingsStamp = settingsStamp;
       resolve();
     }
-    bool light = m_light;
-    if (request.systemLight.has_value()) {
-      light = *request.systemLight;
-    }
+    // Resolution priority: explicit scheme override > portal (System
+    // mode) > shell's explicit mode > portal (shell "auto") > dark.
+    const std::optional<bool> resolvedLight =
+        request.systemLight.has_value() ? request.systemLight
+        : request.mode == AppearanceRequest::Mode::System ? request.portalLight
+        : m_noctaliaLight.has_value()                      ? m_noctaliaLight
+                                                           : request.portalLight;
+    const bool light = resolvedLight.value_or(false);
     std::filesystem::path effectivePath = m_palettePath;
     std::string effectiveBuiltin = m_builtinName;
     switch (request.mode) {

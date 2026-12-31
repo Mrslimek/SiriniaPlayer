@@ -1254,16 +1254,15 @@ namespace mpdplayer {
           accent.has_value() && !accent->empty()) {
         request.accent = *accent;
       }
+      switch (m_portalAppearance.scheme()) {
+      case PortalColorScheme::Light: request.portalLight = true; break;
+      case PortalColorScheme::Dark: request.portalLight = false; break;
+      case PortalColorScheme::NoPreference: break;
+      }
       if (m_appearanceScheme == "light") {
         request.systemLight = true;
       } else if (m_appearanceScheme == "dark") {
         request.systemLight = false;
-      } else if (request.mode == AppearanceRequest::Mode::System) {
-        switch (m_portalAppearance.scheme()) {
-        case PortalColorScheme::Light: request.systemLight = true; break;
-        case PortalColorScheme::Dark: request.systemLight = false; break;
-        case PortalColorScheme::NoPreference: break;
-        }
       }
       return request;
     });
@@ -1552,6 +1551,12 @@ namespace mpdplayer {
           fn();
         }
       }
+      m_portalAppearance.poll();
+      if (m_paletteWatcher.poll()) {
+        applyIconColorScheme();
+        m_rebuildRequested = true;
+        requestLayout();
+      }
 
       const auto now = std::chrono::steady_clock::now();
       if (now >= m_nextRefresh) {
@@ -1560,12 +1565,6 @@ namespace mpdplayer {
         }
         if (m_playbackWorker != nullptr && m_playbackWorker != m_worker) {
           m_playbackWorker->requestRefresh();
-        }
-        m_portalAppearance.poll();
-        if (m_paletteWatcher.poll()) {
-          applyIconColorScheme();
-          m_rebuildRequested = true;
-          requestLayout();
         }
         m_nextRefresh = now + kRefreshInterval;
       }
