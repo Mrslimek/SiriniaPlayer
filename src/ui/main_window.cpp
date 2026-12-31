@@ -5232,6 +5232,16 @@ namespace mpdplayer {
           .configure = [](Label& label) { label.setUseMarkup(false); },
       }));
       dialogHeader->addChild(ui::button({
+          .text = "Reset All Settings",
+          .glyph = "refresh",
+          .variant = ButtonVariant::Default,
+          .tooltip = "Reset appearance settings to defaults",
+          .minHeight = Style::controlHeightSm,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this] { resetAppearanceSettings(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      dialogHeader->addChild(ui::button({
           .glyph = "x",
           .glyphSize = Style::baseGlyphSize,
           .controlHeight = 24.0F,
@@ -5790,39 +5800,32 @@ namespace mpdplayer {
         settingsRow(cardBody, "Color scheme",
                     "Automatic follows the palette source's light/dark mode (in System mode: the desktop "
                     "preference); Dark and Light force the scheme for every palette mode.",
-                    ui::segmented({
-                        .options = std::vector<ui::SegmentedOption>{{.label = "Automatic"},
-                                                                      {.label = "Dark"},
-                                                                      {.label = "Light"}},
+                    endControl(ui::select({
+                        .options = std::vector<std::string>{"Automatic", "Dark", "Light"},
                         .selectedIndex = static_cast<std::size_t>(m_appearanceScheme == "dark"   ? 1
                                                                        : m_appearanceScheme == "light" ? 2
                                                                                                        : 0),
-                        .fontSize = Style::fontSizeBody,
-                        .compact = true,
-                        .surfaceRole = ColorRole::SurfaceContainerHigh,
-                        .onChange = [this](std::size_t index) {
+                        .fontSize = Style::fontSizeCaption,
+                        .width = 180.0F,
+                        .onSelectionChanged = [this](std::size_t index, std::string_view) {
                           setAppearanceScheme(index == 1 ? "dark" : index == 2 ? "light" : "auto");
                         },
-                    }));
+                    })));
         settingsRow(cardBody, "Color mode",
                     "Noctalia follows the shell theme; System follows the desktop light/dark setting; "
                     "Builtin and Custom use the palette below.",
-                    ui::segmented({
-                        .options = std::vector<ui::SegmentedOption>{{.label = "Noctalia"},
-                                                                      {.label = "System"},
-                                                                      {.label = "Builtin"},
-                                                                      {.label = "Custom"}},
+                    endControl(ui::select({
+                        .options = std::vector<std::string>{"Noctalia", "System", "Builtin", "Custom"},
                         .selectedIndex = static_cast<std::size_t>(modeIndex),
-                        .fontSize = Style::fontSizeBody,
-                        .compact = true,
-                        .surfaceRole = ColorRole::SurfaceContainerHigh,
-                        .onChange = [this](std::size_t index) {
+                        .fontSize = Style::fontSizeCaption,
+                        .width = 180.0F,
+                        .onSelectionChanged = [this](std::size_t index, std::string_view) {
                           setAppearanceMode(index == 1   ? "system"
                                             : index == 2 ? "builtin"
                                             : index == 3 ? "custom"
                                                          : "noctalia");
                         },
-                    }));
+                    })));
         {
           const std::vector<std::string> names = builtinPaletteNames();
           int builtinIndex = 0;
@@ -5831,79 +5834,59 @@ namespace mpdplayer {
               builtinIndex = i;
             }
           }
-          const auto cycleBuiltin = [this, names](int delta) {
-            if (names.empty()) {
-              return;
-            }
-            int current = 0;
-            for (int i = 0; i < static_cast<int>(names.size()); ++i) {
-              if (names[static_cast<std::size_t>(i)] == m_appearanceBuiltin) {
-                current = i;
-              }
-            }
-            const int count = static_cast<int>(names.size());
-            setAppearanceBuiltin(names[static_cast<std::size_t>((current + delta + count) % count)]);
-          };
-          auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 4.0F, .width = 320.0F});
-          controls->addChild(ui::button({
-              .glyph = "chevron-left",
-              .variant = ButtonVariant::Ghost,
-              .tooltip = "Previous builtin palette",
-              .minHeight = Style::controlHeightSm,
-              .styleRadius = Style::radiusMd,
-              .onClick = [cycleBuiltin] { cycleBuiltin(-1); },
-              .configure = [](Button& button) { button.setTabStop(false); },
-          }));
-          controls->addChild(ui::label({
-              .text = names.empty() ? "—" : names[static_cast<std::size_t>(builtinIndex)],
-              .fontSize = Style::fontSizeBody,
-              .fontWeight = FontWeight::Medium,
-              .color = colorSpecFromRole(ColorRole::OnSurface),
-              .minWidth = 120.0F,
-              .textAlign = TextAlign::Center,
-          }));
-          controls->addChild(ui::button({
-              .glyph = "chevron-right",
-              .variant = ButtonVariant::Ghost,
-              .tooltip = "Next builtin palette",
-              .minHeight = Style::controlHeightSm,
-              .styleRadius = Style::radiusMd,
-              .onClick = [cycleBuiltin] { cycleBuiltin(1); },
-              .configure = [](Button& button) { button.setTabStop(false); },
-          }));
-          settingsRow(cardBody, "Builtin palette", "Switches the color mode to Builtin.", std::move(controls));
+          settingsRow(cardBody, "Builtin palette", "Switches the color mode to Builtin.",
+                      endControl(ui::select({
+                          .options = names,
+                          .selectedIndex = static_cast<std::size_t>(builtinIndex),
+                          .fontSize = Style::fontSizeCaption,
+                          .width = 180.0F,
+                          .onSelectionChanged = [this, names](std::size_t index, std::string_view) {
+                            if (index < names.size()) {
+                              setAppearanceBuiltin(names[index]);
+                            }
+                          },
+                      })));
         }
         {
-          // Live-apply: a complete #RRGGBB (with or without '#') applies
-          // immediately; clearing the field removes the override.
-          // Incomplete input keeps the previously applied accent.
+          // Luciole input pattern: commit on Enter/focus-loss only, so
+          // partial typing never changes the palette mid-edit. An
+          // empty field clears the override; invalid text reverts to
+          // the applied value.
           auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
+          const auto commitAccent = [this] {
+            if (m_accentInput == nullptr) {
+              return;
+            }
+            const std::string text = m_accentInput->value();
+            const auto first = text.find_first_not_of(" \t");
+            if (first == std::string::npos) {
+              setAppearanceAccent("");
+              return;
+            }
+            const auto last = text.find_last_not_of(" \t");
+            std::string value = text.substr(first, last - first + 1);
+            if (value.front() != '#') {
+              value = "#" + value;
+            }
+            Color parsed;
+            if (value.size() == 7 && tryParseHexColor(value, parsed)) {
+              setAppearanceAccent(value);
+            } else {
+              m_accentInput->setValue(m_accentText);
+            }
+          };
           controls->addChild(ui::input({
+              .out = &m_accentInput,
               .value = m_accentText,
               .placeholder = "#RRGGBB",
               .width = 180.0F,
               .height = Style::controlHeight,
-              .onChange = [this](const std::string& text) {
-                m_accentText = text;
-                const auto first = text.find_first_not_of(" \t");
-                if (first == std::string::npos) {
-                  setAppearanceAccent("");
-                  return;
-                }
-                const auto last = text.find_last_not_of(" \t");
-                std::string value = text.substr(first, last - first + 1);
-                if (value.front() != '#') {
-                  value = "#" + value;
-                }
-                Color parsed;
-                if (value.size() == 7 && tryParseHexColor(value, parsed)) {
-                  setAppearanceAccent(value);
-                }
-              },
+              .onSubmit = [commitAccent](const std::string&) { commitAccent(); },
+              .onFocusLoss = commitAccent,
           }));
           settingsRow(cardBody, "Accent color",
-                      "Overrides the primary color in every palette mode; applies as you type a "
-                      "complete #RRGGBB. Clearing the field restores the palette default.",
+                      "Overrides the primary color in every palette mode. Applies on Enter or when "
+                      "leaving the field; clear the field to restore the palette default.",
                       std::move(controls));
         }
         {

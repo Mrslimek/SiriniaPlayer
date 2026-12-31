@@ -153,6 +153,7 @@ namespace mpdplayer {
     void setAppearanceAccent(const std::string& value);
     void setAppearanceCustom(const std::string& name);
     void setWindowControlsEnabled(bool enabled);
+    void resetAppearanceSettings();
     // Settings → MPD stream hint values (`mpd.streamPort` /
     // `mpd.streamPath`): commit on Enter/focus-loss, revert on invalid.
     void commitStreamPort(const std::string& text);
@@ -718,6 +719,7 @@ namespace mpdplayer {
     std::string m_streamPathText = "mpd.flac";
     std::string m_streamSettingsError;
     Input* m_streamPortInput = nullptr;
+    Input* m_accentInput = nullptr;
     Input* m_streamPathInput = nullptr;
     MpdLocalProbe m_setupProbe;
     bool m_setupDialogOpen = false;

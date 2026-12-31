@@ -3777,6 +3777,31 @@ namespace mpdplayer {
     }
   }
 
+  void Application::resetAppearanceSettings() {
+    m_appearanceMode = "noctalia";
+    setSetting("appearance.mode", "noctalia");
+    m_appearanceScheme = "auto";
+    setSetting("appearance.scheme", "auto");
+    m_appearanceBuiltin = "Ayu";
+    setSetting("appearance.builtin", "Ayu");
+    m_appearanceCustom.clear();
+    setSetting("appearance.custom", "");
+    m_accentText.clear();
+    setSetting("appearance.accent", "");
+    m_reduceAnimations = false;
+    setSetting("appearance.reduceAnimations", "0");
+    MotionService::instance().setEnabled(true);
+    Style::setCornerRadiusScale(1.0F);
+    setSetting("appearance.cornerRadius", "1.00");
+    m_windowControls = false;
+    setSetting("appearance.windowControls", "0");
+    if (m_surface != nullptr) {
+      m_surface->setUseSSD(true);
+    }
+    m_appearanceNote.clear();
+    requestRebuild();
+  }
+
   void Application::setWindowControlsEnabled(bool enabled) {
     m_windowControls = enabled;
     setSetting("appearance.windowControls", enabled ? "1" : "0");
