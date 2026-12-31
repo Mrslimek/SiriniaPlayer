@@ -3346,6 +3346,7 @@ namespace mpdplayer {
     root->setSize(w, h);
     root->setAnimationManager(&m_animations);
     m_sceneRoot = std::move(root);
+    m_sceneRoot->setPopupContext(&m_selectDropdown);
 
     auto background = ui::box({
         .width = w,

@@ -1029,7 +1029,7 @@ namespace mpdplayer {
 
   std::filesystem::path siriniaConfigDir() { return configDir(); }
 
-  Application::Application() {
+  Application::Application() : m_selectDropdown(m_wayland, m_renderContext) {
     m_browseKind = backendKindFromSetting();
     m_localMusicDir = loadLocalMusicDirSetting();
     m_localDirText = m_localMusicDir;
@@ -1534,6 +1534,8 @@ namespace mpdplayer {
       return 1;
     }
     m_surface->setOpaque(true);
+    m_selectDropdown.setParent(m_surface->xdgSurface(), m_surface->wlSurface(),
+                               m_wayland.outputForSurface(m_surface->wlSurface()));
 
     const auto dispatchPending = [this]() -> int {
       try {
@@ -4738,6 +4740,17 @@ namespace mpdplayer {
     if (m_surface == nullptr || m_sceneRoot == nullptr) {
       return;
     }
+    if (m_selectDropdown.isSelectDropdownOpen()) {
+      if (event.surface == m_selectDropdown.wlSurface()) {
+        m_selectDropdown.onPointerEvent(event);
+        return;
+      }
+      if (event.type == PointerEvent::Type::Button && event.pressed) {
+        // Native-select semantics: a press outside only closes.
+        m_selectDropdown.closeSelectDropdown();
+        return;
+      }
+    }
     const bool onThis = event.surface != nullptr && event.surface == m_surface->wlSurface();
     switch (event.type) {
     case PointerEvent::Type::Enter:
@@ -5134,6 +5147,7 @@ namespace mpdplayer {
       return;
     }
     m_settingsDialogOpen = false;
+    m_selectDropdown.closeSelectDropdown();
     m_settingsResetArmed = false;
     m_settingsTitle = nullptr;
     m_settingsResetButton = nullptr;
@@ -5924,6 +5938,10 @@ namespace mpdplayer {
 
   void Application::onKeyboardEvent(const KeyboardEvent& event) {
     if (m_surface == nullptr) {
+      return;
+    }
+    if (m_selectDropdown.isSelectDropdownOpen()) {
+      m_selectDropdown.onKeyboardEvent(event);
       return;
     }
     m_keyboardModifiers = event.modifiers;

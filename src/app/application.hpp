@@ -18,6 +18,7 @@
 #include "system/mpris_server.hpp"
 #include "ui/adapters.hpp"
 #include "ui/controls/scroll_view.h"
+#include "ui/controls/select_dropdown_popup.h"
 #include "wayland/wayland_connection.h"
 
 #include <array>
@@ -455,6 +456,9 @@ namespace mpdplayer {
     std::unique_ptr<WaylandClipboard> m_clipboard;
     GlSharedContext m_glShared;
     RenderContext m_renderContext;
+    // Dropdown host for Select controls (popup child of the main
+    // toplevel); declared after connection/renderer so it destructs first.
+    SelectDropdownPopup m_selectDropdown;
     AsyncTextureCache m_asyncTextures;
     AnimationManager m_animations;
     InputDispatcher m_inputDispatcher;
