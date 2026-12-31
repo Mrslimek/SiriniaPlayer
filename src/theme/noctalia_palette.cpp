@@ -631,7 +631,7 @@ namespace mpdplayer {
       resolve();
     }
     bool light = m_light;
-    if (request.mode == AppearanceRequest::Mode::System && request.systemLight.has_value()) {
+    if (request.systemLight.has_value()) {
       light = *request.systemLight;
     }
     std::filesystem::path effectivePath = m_palettePath;

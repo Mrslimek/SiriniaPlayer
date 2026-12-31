@@ -10,6 +10,8 @@
 #include "core/log.h"
 #include "core/timer_manager.h"
 #include "core/ui_phase.h"
+#include "render/animation/motion_service.h"
+#include "ui/style.h"
 #include "render/backend/render_backend.h"
 #include "render/codecs/codecs.h"
 #include "render/codecs/icon_color_scheme.h"
@@ -1172,6 +1174,15 @@ namespace mpdplayer {
     m_appearanceCustom = getSetting("appearance.custom").value_or("");
     m_accentText = getSetting("appearance.accent").value_or("");
     m_windowControls = getSetting("appearance.windowControls").value_or("0") == "1";
+    m_appearanceScheme = getSetting("appearance.scheme").value_or("auto");
+    m_reduceAnimations = getSetting("appearance.reduceAnimations").value_or("0") == "1";
+    MotionService::instance().setEnabled(!m_reduceAnimations);
+    if (const auto radius = getSetting("appearance.cornerRadius"); radius.has_value()) {
+      try {
+        Style::setCornerRadiusScale(std::clamp(std::stof(*radius), 0.5F, 2.0F));
+      } catch (const std::exception&) {
+      }
+    }
     std::weak_ptr<void> artistGuard = m_aliveGuard;
     m_artistArtwork.setCallback([this, guard = artistGuard](ArtistArtworkUpdate update) mutable {
       DeferredCall::callLater([this, guard, update = std::move(update)]() mutable {
@@ -1243,10 +1254,16 @@ namespace mpdplayer {
           accent.has_value() && !accent->empty()) {
         request.accent = *accent;
       }
-      switch (m_portalAppearance.scheme()) {
-      case PortalColorScheme::Light: request.systemLight = true; break;
-      case PortalColorScheme::Dark: request.systemLight = false; break;
-      case PortalColorScheme::NoPreference: break;
+      if (m_appearanceScheme == "light") {
+        request.systemLight = true;
+      } else if (m_appearanceScheme == "dark") {
+        request.systemLight = false;
+      } else if (request.mode == AppearanceRequest::Mode::System) {
+        switch (m_portalAppearance.scheme()) {
+        case PortalColorScheme::Light: request.systemLight = true; break;
+        case PortalColorScheme::Dark: request.systemLight = false; break;
+        case PortalColorScheme::NoPreference: break;
+        }
       }
       return request;
     });
@@ -3737,6 +3754,27 @@ namespace mpdplayer {
     m_appearanceMode = "custom";
     setSetting("appearance.mode", "custom");
     requestRebuild();
+  }
+
+  void Application::setAppearanceScheme(const std::string& scheme) {
+    m_appearanceScheme = scheme;
+    setSetting("appearance.scheme", scheme);
+    requestRebuild();
+  }
+
+  void Application::setReduceAnimations(bool reduce) {
+    m_reduceAnimations = reduce;
+    setSetting("appearance.reduceAnimations", reduce ? "1" : "0");
+    MotionService::instance().setEnabled(!reduce);
+  }
+
+  void Application::setCornerRadiusScale(double scale) {
+    const float clamped = std::clamp(static_cast<float>(scale), 0.5F, 2.0F);
+    Style::setCornerRadiusScale(clamped);
+    setSetting("appearance.cornerRadius", std::format("{:.2f}", clamped));
+    if (m_surface != nullptr) {
+      m_surface->requestLayout();
+    }
   }
 
   void Application::setWindowControlsEnabled(bool enabled) {

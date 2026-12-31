@@ -5787,6 +5787,23 @@ namespace mpdplayer {
             : m_appearanceMode == "builtin"               ? 2
             : m_appearanceMode == "custom"                ? 3
                                                           : 0;
+        settingsRow(cardBody, "Color scheme",
+                    "Automatic follows the palette source's light/dark mode (in System mode: the desktop "
+                    "preference); Dark and Light force the scheme for every palette mode.",
+                    ui::segmented({
+                        .options = std::vector<ui::SegmentedOption>{{.label = "Automatic"},
+                                                                      {.label = "Dark"},
+                                                                      {.label = "Light"}},
+                        .selectedIndex = static_cast<std::size_t>(m_appearanceScheme == "dark"   ? 1
+                                                                       : m_appearanceScheme == "light" ? 2
+                                                                                                       : 0),
+                        .fontSize = Style::fontSizeBody,
+                        .compact = true,
+                        .surfaceRole = ColorRole::SurfaceContainerHigh,
+                        .onChange = [this](std::size_t index) {
+                          setAppearanceScheme(index == 1 ? "dark" : index == 2 ? "light" : "auto");
+                        },
+                    }));
         settingsRow(cardBody, "Color mode",
                     "Noctalia follows the shell theme; System follows the desktop light/dark setting; "
                     "Builtin and Custom use the palette below.",
@@ -5996,11 +6013,35 @@ namespace mpdplayer {
                       std::move(controls));
           settingsCaption(cardBody, customSubtitle.c_str());
         }
-        settingsRow(cardBody, "Force in-app window controls",
-                    "Show Sirinia's own minimize / maximize / close buttons even when the compositor "
-                    "provides its own decorations. Off: buttons appear only on compositors without "
-                    "server-side decorations (e.g. GNOME).",
-                    toggleControl(m_windowControls, [this](bool enabled) { setWindowControlsEnabled(enabled); }));
+        {
+          const float radiusScale = Style::cornerRadiusScale();
+          settingsRow(cardBody, "Corner radius",
+                      std::format("Global corner rounding scale ({:.2f}x).", radiusScale).c_str(),
+                      endControl(ui::slider({
+                          .minValue = 0.5,
+                          .maxValue = 2.0,
+                          .step = 0.05,
+                          .value = radiusScale,
+                          .trackHeight = 6.0F,
+                          .thumbSize = 14.0F,
+                          .controlHeight = 20.0F,
+                          .wheelAdjustEnabled = false,
+                          .width = 180.0F,
+                          .tooltip = "Corner radius scale — larger means rounder corners everywhere",
+                          .onValueChanged = [this](double value) { setCornerRadiusScale(value); },
+                          .onDragEnd = [this] { requestRebuild(); },
+                      })));
+        }
+        settingsRow(cardBody, "Reduce animations",
+                    "Minimizes interface animation durations.",
+                    toggleControl(m_reduceAnimations, [this](bool reduce) { setReduceAnimations(reduce); }));
+        if (m_surface != nullptr && m_surface->supportsSSD()) {
+          settingsRow(cardBody, "Force in-app window controls",
+                      "Show Sirinia's own minimize / maximize / close buttons even when the compositor "
+                      "provides its own decorations. Off: buttons appear only on compositors without "
+                      "server-side decorations (e.g. GNOME).",
+                      toggleControl(m_windowControls, [this](bool enabled) { setWindowControlsEnabled(enabled); }));
+        }
         if (!m_appearanceNote.empty()) {
           settingsCaption(cardBody, m_appearanceNote.c_str());
         }

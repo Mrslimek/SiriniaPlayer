@@ -146,6 +146,9 @@ namespace mpdplayer {
     void requestArtistArtwork(const std::string& name);
     void setArtistImagesEnabled(bool enabled);
     void setAppearanceMode(const std::string& mode);
+    void setAppearanceScheme(const std::string& scheme);
+    void setReduceAnimations(bool reduce);
+    void setCornerRadiusScale(double scale);
     void setAppearanceBuiltin(const std::string& name);
     void setAppearanceAccent(const std::string& value);
     void setAppearanceCustom(const std::string& name);
@@ -704,6 +707,8 @@ namespace mpdplayer {
     // Appearance settings (config.toml [appearance]); the palette
     // watcher reads these through its provider each poll.
     std::string m_appearanceMode = "noctalia";
+    std::string m_appearanceScheme = "auto";
+    bool m_reduceAnimations = false;
     std::string m_appearanceBuiltin = "Ayu";
     std::string m_appearanceCustom;
     std::string m_accentText;
