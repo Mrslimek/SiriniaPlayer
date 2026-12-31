@@ -4177,6 +4177,31 @@ namespace mpdplayer {
       m_playbackKind = kind;
       m_playbackCapabilities = m_backendCapabilities;
     }
+    // Adopt the new source as the playback backend when nothing is
+    // audibly playing on the preserved one: the bar then syncs to the
+    // new backend's current playback state (e.g. an MPD server that is
+    // already streaming) instead of showing the idle old source. An
+    // actively playing preserved backend still wins; the usual
+    // handover applies when the user next plays from the browsed source.
+    if (preservePlayback && m_playbackOwned != nullptr && m_playback.state != PlayState::Play) {
+      m_playbackOwned->setUpdateCallback(nullptr);
+      m_playbackOwned->stop();
+      m_playbackOwned.reset();
+      m_playbackWorker = m_worker;
+      m_playbackKind = kind;
+      m_playbackCapabilities = m_backendCapabilities;
+      m_playback = PlaybackSnapshot{};
+      m_audioOutputs.clear();
+      m_audioOutputsLoaded = false;
+      m_audioOutputsError.clear();
+      if (m_streamPlayer != nullptr) {
+        m_streamPlayer->stop();
+      }
+      clearQueueUndo();
+      m_lyricsUri.clear();
+      m_lyricsLines.clear();
+      m_lyricsLoaded = false;
+    }
     if (freshBrowse) {
       attachWorkerCallback(m_worker);
     }
