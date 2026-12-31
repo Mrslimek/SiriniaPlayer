@@ -241,6 +241,15 @@ Fedora 44 (KDE/kwin) VM tests. Verified there: source builds run and
 render on both; the prebuilt Arch tarball does not load on Ubuntu
 24.04. Items:
 
+Status (2026-12-31): implemented on `feature/settings-toml` —
+settings TOML migration + config/state split, Appearance tab
+(mode/builtin/accent/custom import-export), in-app window controls,
+portal follow-system resolution in the watcher, adopt-server-playback
+on switch, vendored stb headers, libmpdclient <2.24 fallback,
+per-distro BUILDING.md deps. Release baseline decision: tarball
+stays Arch-built (recent ABIs documented); older distros build from
+source (CI container rework deferred).
+
 Settings storage migration (txt → TOML, config/state split):
 
 - Replace the hand-rolled `key=value` store in
