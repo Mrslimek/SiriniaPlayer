@@ -29,6 +29,7 @@ struct wl_shm;
 struct wl_subcompositor;
 struct zxdg_output_manager_v1;
 struct zxdg_output_v1;
+struct zxdg_decoration_manager_v1;
 struct xdg_wm_base;
 struct wp_cursor_shape_manager_v1;
 struct xdg_activation_v1;
@@ -196,6 +197,7 @@ public:
   PopupGrabHost* popupGrabHost() const noexcept;
   TextInputService* textInputService() const noexcept { return m_textInputService; }
   wp_viewporter* viewporter() const noexcept;
+  zxdg_decoration_manager_v1* decorationManager() const noexcept;
   wl_display* display() const noexcept;
   std::string describeDisplayError(int operationErrno = 0) const;
   wl_compositor* compositor() const noexcept;
@@ -273,6 +275,7 @@ private:
   OutputMetadataSource m_outputMetadataSource;
   PopupGrabHost* m_popupGrabHost = nullptr;
   wp_viewporter* m_viewporter = nullptr;
+  zxdg_decoration_manager_v1* m_decorationManager = nullptr;
   zwp_text_input_manager_v3* m_textInputManager = nullptr;
   TextInputService* m_textInputService = nullptr;
   std::vector<WaylandOutput> m_outputs;

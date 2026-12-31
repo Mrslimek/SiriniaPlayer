@@ -12,6 +12,7 @@
 #include "render/render_context.h"
 #include "render/scene/input_dispatcher.h"
 #include "system/folder_chooser.hpp"
+#include "system/window_surface.hpp"
 #include "system/portal_appearance.hpp"
 #include "system/icon_resolver.hpp"
 #include "system/mpris_server.hpp"
@@ -476,7 +477,7 @@ namespace mpdplayer {
     NoctaliaPaletteWatcher m_paletteWatcher;
     PortalAppearance m_portalAppearance;
 
-    std::unique_ptr<ToplevelSurface> m_surface;
+    std::unique_ptr<SiriniaWindowSurface> m_surface;
     std::unique_ptr<Node> m_sceneRoot;
     // Playback bar subtree, built once and reattached across scene
     // rebuilds so its layout never shifts when pages toggle.
@@ -708,6 +709,7 @@ namespace mpdplayer {
     std::string m_accentText;
     std::string m_appearanceNote;
     bool m_windowControls = false;
+    bool m_windowFullscreen = false;
     std::string m_streamPathText = "mpd.flac";
     std::string m_streamSettingsError;
     Input* m_streamPortInput = nullptr;

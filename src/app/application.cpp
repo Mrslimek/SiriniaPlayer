@@ -1478,7 +1478,8 @@ namespace mpdplayer {
     }
     m_output = output;
 
-    m_surface = std::make_unique<ToplevelSurface>(m_wayland);
+    m_surface = std::make_unique<SiriniaWindowSurface>(m_wayland);
+    m_surface->setUseSSD(!m_windowControls);
     m_surface->setRenderContext(&m_renderContext);
     m_surface->setAnimationManager(&m_animations);
     m_surface->setClosedCallback([this] { m_shutdown = true; });
@@ -1486,7 +1487,16 @@ namespace mpdplayer {
       m_output = current;
       requestLayout();
     });
-    m_surface->setConfigureCallback([this](std::uint32_t, std::uint32_t) { requestLayout(); });
+    m_surface->setConfigureCallback([this](std::uint32_t, std::uint32_t) {
+      // Titlebar visibility depends on fullscreen state; rebuild when
+      // it flips (the decoration listener only requests layout).
+      if (m_surface->fullscreen() != m_windowFullscreen) {
+        m_windowFullscreen = m_surface->fullscreen();
+        requestRebuild();
+        return;
+      }
+      requestLayout();
+    });
     m_surface->setPrepareFrameCallback([this](bool needsUpdate, bool needsLayout) {
       prepareFrame(needsUpdate, needsLayout);
     });
@@ -3732,6 +3742,9 @@ namespace mpdplayer {
   void Application::setWindowControlsEnabled(bool enabled) {
     m_windowControls = enabled;
     setSetting("appearance.windowControls", enabled ? "1" : "0");
+    if (m_surface != nullptr) {
+      m_surface->setUseSSD(!enabled);
+    }
     requestRebuild();
   }
 

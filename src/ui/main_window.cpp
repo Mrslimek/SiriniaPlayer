@@ -3321,10 +3321,11 @@ namespace mpdplayer {
         .height = h,
     });
 
-    // Optional in-app titlebar with window controls (Settings ->
-    // Appearance). Shown only when enabled, for compositors that draw
-    // no server-side decorations (e.g. GNOME/mutter).
-    if (m_windowControls) {
+    // In-app titlebar with window controls, shown only when the
+    // compositor is not providing server-side decorations (e.g.
+    // GNOME/mutter refuses SSD): mirrors Luciole — the Appearance
+    // toggle forces client-side mode, otherwise SSD wins when offered.
+    if (m_surface != nullptr && !m_surface->serverDecorated() && !m_surface->fullscreen()) {
       auto titlebar = ui::row({
           .align = FlexAlign::Center,
           .gap = 8.0F,
@@ -5995,9 +5996,10 @@ namespace mpdplayer {
                       std::move(controls));
           settingsCaption(cardBody, customSubtitle.c_str());
         }
-        settingsRow(cardBody, "In-app window controls",
-                    "Show a titlebar with minimize / maximize / close buttons at the top right. "
-                    "For compositors without window decorations (e.g. GNOME).",
+        settingsRow(cardBody, "Force in-app window controls",
+                    "Show Sirinia's own minimize / maximize / close buttons even when the compositor "
+                    "provides its own decorations. Off: buttons appear only on compositors without "
+                    "server-side decorations (e.g. GNOME).",
                     toggleControl(m_windowControls, [this](bool enabled) { setWindowControlsEnabled(enabled); }));
         if (!m_appearanceNote.empty()) {
           settingsCaption(cardBody, m_appearanceNote.c_str());

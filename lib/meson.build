@@ -96,6 +96,11 @@ foreach _noctalia_ui_p : [
   # wl_data_device.
   ['ext-data-control-v1',
     _noctalia_ui_protos_dir / 'staging/ext-data-control/ext-data-control-v1.xml'],
+  # Local patch (Sirinia): xdg-decoration so the app can detect
+  # server-side decorations and show its own window controls only
+  # when the compositor draws none.
+  ['xdg-decoration-unstable-v1',
+    _noctalia_ui_protos_dir / 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml'],
 ]
   _noctalia_ui_h = custom_target(_noctalia_ui_p[0] + '-client-header',
     input:   _noctalia_ui_p[1],
