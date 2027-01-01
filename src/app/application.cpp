@@ -1494,6 +1494,7 @@ namespace mpdplayer {
 
     m_surface = std::make_unique<SiriniaWindowSurface>(m_wayland);
     m_surface->setUseSSD(!m_windowControls);
+    m_surface->setDecorationChangedCallback([this]() { requestRebuild(); });
     m_surface->setRenderContext(&m_renderContext);
     m_surface->setAnimationManager(&m_animations);
     m_surface->setClosedCallback([this] { m_shutdown = true; });

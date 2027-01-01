@@ -1,13 +1,19 @@
 #include "system/window_surface.hpp"
 
+#include "core/log.h"
 #include "wayland/wayland_connection.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 
 namespace mpdplayer {
 
+  namespace {
+    constexpr Logger kLog("surface");
+  }
+
   struct SiriniaWindowSurface::Decoration {
     zxdg_toplevel_decoration_v1* role = nullptr;
     SiriniaWindowSurface* surface = nullptr;
+    std::function<void()> changed;
     bool server = false;
     bool desired = true; // What Sirinia asks for: server-side when set.
     std::uint32_t mode() const {
@@ -37,7 +43,10 @@ namespace mpdplayer {
                       const bool server = mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
                       if (state.server != server) {
                         state.server = server;
-                        if (state.surface) {
+                        kLog.info("decoration mode granted: {}", server ? "server-side" : "client-side");
+                        if (state.changed) {
+                          state.changed();
+                        } else if (state.surface) {
                           state.surface->requestLayout();
                         }
                       }
@@ -58,6 +67,10 @@ namespace mpdplayer {
   bool SiriniaWindowSurface::serverDecorated() const { return m_decoration->desired && m_decoration->server; }
 
   bool SiriniaWindowSurface::supportsSSD() const { return m_decoration->role != nullptr; }
+
+  void SiriniaWindowSurface::setDecorationChangedCallback(std::function<void()> callback) {
+    m_decoration->changed = std::move(callback);
+  }
 
   void SiriniaWindowSurface::setUseSSD(bool enabled) {
     if (m_decoration->desired == enabled) {

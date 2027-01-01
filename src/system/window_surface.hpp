@@ -2,6 +2,7 @@
 
 #include "wayland/toplevel_surface.h"
 
+#include <functional>
 #include <memory>
 
 namespace mpdplayer {
@@ -22,6 +23,10 @@ namespace mpdplayer {
     [[nodiscard]] bool serverDecorated() const;
     [[nodiscard]] bool supportsSSD() const;
     void setUseSSD(bool enabled);
+    // Fired when the compositor's granted decoration mode changes;
+    // titlebar visibility is a build-time decision, so owners must
+    // rebuild (not just relayout) from this.
+    void setDecorationChangedCallback(std::function<void()> callback);
 
   private:
     struct Decoration;
