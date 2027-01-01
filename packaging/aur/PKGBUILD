@@ -1,8 +1,8 @@
 # Maintainer: Viktor Reentovich <viktorr9546@gmail.com>
 
 pkgname=sirinia-git
-pkgver=0.0.5.r114.6453bb4
-pkgrel=1
+pkgver=0.0.5.r115.f52a844
+pkgrel=2
 pkgdesc="Wayland MPD music player built on vendored noctalia-ui"
 arch=('x86_64')
 url="https://github.com/Mrslimek/SiriniaPlayer"
@@ -20,7 +20,7 @@ depends=(
   'harfbuzz'
   'libglvnd'
   'libjxl'
-  'libmpdclient>=2.23'
+  'libmpdclient>=2.25'
   'libwebp'
   'libxkbcommon'
   'taglib'

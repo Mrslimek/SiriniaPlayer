@@ -51,7 +51,7 @@ alone is picked up by `pkgver()`.
 
 Before an AUR update tied to a feature-branch merge, re-check
 `meson.build` / `lib/meson.build` in that tree: re-verify the `version:`
-base, the `libmpdclient` floor in `depends` (currently `>=2.23`, matching
+base, the `libmpdclient` floor in `depends` (currently `>=2.25`, matching
 `meson.build`), and the test suites run by `check()`.
 
 ## Local test build

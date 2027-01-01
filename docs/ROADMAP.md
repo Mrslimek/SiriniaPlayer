@@ -280,10 +280,10 @@ Portability fixes from the distro tests:
 - `stb_image_resize2.h`: Ubuntu 24.04's libstb-dev predates it.
   Vendor the needed stb headers (resize2 + write) into the repo or
   document the backfill.
-- libmpdclient: meson gate already fixed to ≥2.24 (2.23 lacked
+- libmpdclient: meson gate already fixed to ≥2.25 (2.24 lacked
   `mpd_song_get_real_uri`). Ubuntu 24.04 ships 2.22 — either document
   the source backfill or add a compile-time fallback to
-  `mpd_song_get_uri` for <2.24.
+  `mpd_song_get_uri` for <2.25.
 - Document verified per-distro build commands in BUILDING.md
   (Ubuntu 24.04 apt list; Fedora 44 dnf list incl. the
   `wayland-protocols-devel` rename).

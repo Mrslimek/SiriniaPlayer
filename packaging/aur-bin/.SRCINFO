@@ -1,7 +1,7 @@
 pkgbase = sirinia-bin
 	pkgdesc = Wayland MPD music player built on vendored noctalia-ui (prebuilt binary)
 	pkgver = 0.0.7
-	pkgrel = 1
+	pkgrel = 2
 	url = https://github.com/Mrslimek/SiriniaPlayer
 	arch = x86_64
 	license = MIT
@@ -17,7 +17,7 @@ pkgbase = sirinia-bin
 	depends = harfbuzz
 	depends = libglvnd
 	depends = libjxl
-	depends = libmpdclient>=2.23
+	depends = libmpdclient>=2.25
 	depends = libwebp
 	depends = libxkbcommon
 	depends = taglib

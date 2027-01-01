@@ -2,7 +2,7 @@
 
 pkgname=sirinia-bin
 pkgver=0.0.7
-pkgrel=1
+pkgrel=2
 pkgdesc="Wayland MPD music player built on vendored noctalia-ui (prebuilt binary)"
 arch=('x86_64')
 url="https://github.com/Mrslimek/SiriniaPlayer"
@@ -20,7 +20,7 @@ depends=(
   'harfbuzz'
   'libglvnd'
   'libjxl'
-  'libmpdclient>=2.23'
+  'libmpdclient>=2.25'
   'libwebp'
   'libxkbcommon'
   'taglib'
