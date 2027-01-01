@@ -1170,9 +1170,9 @@ namespace mpdplayer {
     m_artistArtwork.setEnabled(m_artistImagesEnabled);
     m_sidebarWidth = loadSidebarWidthSetting();
     m_appearanceMode = getSetting("appearance.mode").value_or("auto");
-    if (m_appearanceMode == "custom") {
-      // Custom color mode was removed (see ROADMAP backlog); stored
-      // custom/accent keys are inert and cleared by Reset.
+    if (m_appearanceMode == "custom" || m_appearanceMode == "system") {
+      // Custom and System modes were removed (see ROADMAP backlog);
+      // stored custom/accent keys are inert and cleared by Reset.
       m_appearanceMode = "auto";
     }
     m_appearanceBuiltin = getSetting("appearance.builtin").value_or("Ayu");
@@ -1244,8 +1244,6 @@ namespace mpdplayer {
       AppearanceRequest request;
       if (m_appearanceMode == "pollen") {
         request.mode = AppearanceRequest::Mode::Pollen;
-      } else if (m_appearanceMode == "system") {
-        request.mode = AppearanceRequest::Mode::System;
       } else if (m_appearanceMode == "builtin") {
         request.mode = AppearanceRequest::Mode::Builtin;
         request.builtin = m_appearanceBuiltin;

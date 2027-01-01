@@ -859,25 +859,17 @@ namespace mpdplayer {
     // back to the running session shell's mode before the portal —
     // the portal is the least reliable source (backend-dependent).
     const std::optional<bool> sessionShellLight = sessionIsPollen() ? m_pollenLight : m_noctaliaLight;
-    // Resolution priority: explicit scheme override > portal (System
-    // mode) > chosen shell's explicit mode > running shell's mode >
-    // portal > dark.
+    // Resolution priority: explicit scheme override > chosen shell's
+    // explicit mode > running shell's mode > portal > dark.
     const std::optional<bool> resolvedLight =
         request.systemLight.has_value() ? request.systemLight
-        : request.mode == AppearanceRequest::Mode::System ? request.portalLight
-        : shellLight.has_value()                            ? shellLight
-        : sessionShellLight.has_value()                     ? sessionShellLight
-                                                            : request.portalLight;
+        : shellLight.has_value()        ? shellLight
+        : sessionShellLight.has_value() ? sessionShellLight
+                                        : request.portalLight;
     const bool light = resolvedLight.value_or(false);
     std::filesystem::path effectivePath = m_palettePath;
     std::string effectiveBuiltin = m_builtinName;
     switch (request.mode) {
-    case AppearanceRequest::Mode::System:
-      // The portal only reports light/dark; resolve through the Ayu
-      // builtin pair (the app's default palette family).
-      effectivePath.clear();
-      effectiveBuiltin = "Ayu";
-      break;
     case AppearanceRequest::Mode::Builtin:
       effectivePath.clear();
       effectiveBuiltin = request.builtin;

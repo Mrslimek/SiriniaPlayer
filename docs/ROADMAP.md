@@ -279,8 +279,9 @@ Settings storage migration (txt → TOML, config/state split):
 Appearance tab (Settings; all values in `[appearance]` config):
 
 - Mode: Shell (auto, follows the running shell) / Noctalia /
-  Pollen / Follow system (portal color-scheme light/dark) /
-  Builtin palette.
+  Pollen / Builtin palette. (System mode — portal scheme over a
+  hardcoded Ayu pair — removed 2027-01-02 as redundant with
+  Builtin; stored mode=system loads as Shell (auto).)
 - Builtin picker over the ported palettes (Ayu, Catppuccin,
   Dracula, Eldritch, Gruvbox, Kanagawa, Noctalia, Nord, Pollen,
   Rosé Pine, Tokyo-Night); extend the ported table if upstream adds

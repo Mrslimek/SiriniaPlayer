@@ -43,11 +43,11 @@ namespace mpdplayer {
   // Sirinia's own appearance choice, layered over the shell watchers.
   // Mode::Noctalia/Mode::Pollen keep the matching shell-driven
   // behavior; Mode::ShellAuto picks the shell from the session
-  // desktop (Pollen vs Noctalia); other modes override palette
-  // selection while light/dark still comes from the shell mode (or
-  // the portal scheme for Mode::System).
+  // desktop (Pollen vs Noctalia); Mode::Builtin overrides palette
+  // selection while light/dark still comes from the session shell
+  // (or the portal scheme when the shell's mode is "auto").
   struct AppearanceRequest {
-    enum class Mode { Noctalia, Pollen, ShellAuto, System, Builtin };
+    enum class Mode { Noctalia, Pollen, ShellAuto, Builtin };
     Mode mode = Mode::Noctalia;
     std::string builtin;
     std::optional<bool> systemLight;         // explicit scheme override (any mode)
