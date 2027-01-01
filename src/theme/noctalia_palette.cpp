@@ -726,23 +726,24 @@ namespace mpdplayer {
     return true;
   }
 
-  bool NoctaliaPaletteWatcher::loadAndApply() {
-    if (m_palettePath.empty()) {
-      if (const auto builtin = builtinPalette(m_builtinName, m_light)) {
-        return applyPalette(*builtin, "builtin " + m_builtinName);
+  bool NoctaliaPaletteWatcher::loadAndApply(const std::filesystem::path& palettePath,
+                                             const std::string& builtinName) {
+    if (palettePath.empty()) {
+      if (const auto builtin = builtinPalette(builtinName, m_light)) {
+        return applyPalette(*builtin, "builtin " + builtinName);
       }
       return applyPalette(fallbackPalette(m_light), "fallback");
     }
-    const auto text = readFile(m_palettePath);
+    const auto text = readFile(palettePath);
     if (!text.has_value()) {
       return applyPalette(fallbackPalette(m_light), "fallback");
     }
     const auto parsed = parseNoctaliaPalette(*text, m_light);
     if (!parsed.has_value()) {
-      kLog.warn("ignoring unusable palette {}", m_palettePath.string());
+      kLog.warn("ignoring unusable palette {}", palettePath.string());
       return applyPalette(fallbackPalette(m_light), "fallback");
     }
-    return applyPalette(*parsed, "palette " + m_palettePath.string());
+    return applyPalette(*parsed, "palette " + palettePath.string());
   }
 
   void NoctaliaPaletteWatcher::resolvePollen() {
@@ -905,9 +906,11 @@ namespace mpdplayer {
       if (pollenShell) {
         changed = loadPollenAndApply(light, request.systemLight);
       } else {
-        m_palettePath = std::move(effectivePath);
-        m_builtinName = std::move(effectiveBuiltin);
-        changed = loadAndApply();
+        // Mode overrides (System/Builtin) stay poll-local: writing
+        // them back into m_palettePath/m_builtinName would leak into
+        // later Noctalia-mode polls (e.g. System's Ayu sticking after
+        // switching to Noctalia) until the settings file changed.
+        changed = loadAndApply(effectivePath, effectiveBuiltin);
       }
     }
     m_polled = true;

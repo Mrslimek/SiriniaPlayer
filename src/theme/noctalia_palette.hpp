@@ -66,7 +66,7 @@ namespace mpdplayer {
   private:
     void resolve();
     void resolvePollen();
-    bool loadAndApply();
+    bool loadAndApply(const std::filesystem::path& palettePath, const std::string& builtinName);
     bool loadPollenAndApply(bool lightHint, const std::optional<bool>& schemeOverride);
     bool applyPalette(Palette candidate, const std::string& what);
 
