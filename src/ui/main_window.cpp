@@ -5845,10 +5845,12 @@ namespace mpdplayer {
       section("Appearance", "palette");
       {
         Flex* cardBody = card("Theme");
-        const int modeIndex = m_appearanceMode == "system" ? 1
-            : m_appearanceMode == "builtin"               ? 2
-            : m_appearanceMode == "custom"                ? 3
-                                                          : 0;
+        const int modeIndex = m_appearanceMode == "noctalia" ? 1
+            : m_appearanceMode == "pollen"                   ? 2
+            : m_appearanceMode == "system"                   ? 3
+            : m_appearanceMode == "builtin"                  ? 4
+            : m_appearanceMode == "custom"                   ? 5
+                                                             : 0;
         settingsRow(cardBody, "Color scheme",
                     "Automatic follows the palette source's light/dark mode (in System mode: the desktop "
                     "preference); Dark and Light force the scheme for every palette mode.",
@@ -5864,18 +5866,20 @@ namespace mpdplayer {
                         },
                     })));
         settingsRow(cardBody, "Color mode",
-                    "Noctalia follows the shell theme; System follows the desktop light/dark setting; "
-                    "Builtin and Custom use the palette below.",
+                    "Shell (auto) follows the running desktop shell — Pollen or Noctalia; System follows "
+                    "the desktop light/dark setting; Builtin and Custom use the palette below.",
                     endControl(ui::select({
-                        .options = std::vector<std::string>{"Noctalia", "System", "Builtin", "Custom"},
+                        .options = std::vector<std::string>{"Shell (auto)", "Noctalia", "Pollen", "System", "Builtin", "Custom"},
                         .selectedIndex = static_cast<std::size_t>(modeIndex),
                         .fontSize = Style::fontSizeCaption,
                         .width = 180.0F,
                         .onSelectionChanged = [this](std::size_t index, std::string_view) {
-                          setAppearanceMode(index == 1   ? "system"
-                                            : index == 2 ? "builtin"
-                                            : index == 3 ? "custom"
-                                                         : "noctalia");
+                          setAppearanceMode(index == 1   ? "noctalia"
+                                            : index == 2 ? "pollen"
+                                            : index == 3 ? "system"
+                                            : index == 4 ? "builtin"
+                                            : index == 5 ? "custom"
+                                                         : "auto");
                         },
                     })));
         {
@@ -5947,7 +5951,7 @@ namespace mpdplayer {
               .text = "Import…",
               .glyph = "download",
               .variant = ButtonVariant::Default,
-              .tooltip = "Import a palette JSON file (Noctalia format v1/v2)",
+              .tooltip = "Import a palette JSON file (shell format v1/v2/v3)",
               .minHeight = Style::controlHeightSm,
               .styleRadius = Style::radiusMd,
               .onClick = [this] {
@@ -6044,7 +6048,7 @@ namespace mpdplayer {
               ? "None imported."
               : std::format("Active file: {}.json", m_appearanceCustom);
           settingsRow(cardBody, "Custom palette",
-                      "Palette JSON in the Noctalia format (v1/v2). Missing roles fall back to the builtin base.",
+                      "Palette JSON in the shell format (v1/v2/v3). Missing roles fall back to the builtin base.",
                       std::move(controls));
           settingsCaption(cardBody, customSubtitle.c_str());
         }

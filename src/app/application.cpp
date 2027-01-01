@@ -1169,7 +1169,7 @@ namespace mpdplayer {
     m_artistImagesEnabled = loadArtistImagesEnabled();
     m_artistArtwork.setEnabled(m_artistImagesEnabled);
     m_sidebarWidth = loadSidebarWidthSetting();
-    m_appearanceMode = getSetting("appearance.mode").value_or("noctalia");
+    m_appearanceMode = getSetting("appearance.mode").value_or("auto");
     m_appearanceBuiltin = getSetting("appearance.builtin").value_or("Ayu");
     m_appearanceCustom = getSetting("appearance.custom").value_or("");
     m_accentText = getSetting("appearance.accent").value_or("");
@@ -1235,10 +1235,13 @@ namespace mpdplayer {
     }
     // Apply the active palette before the first build; the fallback
     // from main() stays in place when there is none. Appearance
-    // settings (Settings -> Appearance) override the Noctalia source.
+    // settings (Settings -> Appearance) override the shell source
+    // (Noctalia or Pollen; "auto" follows the running session shell).
     m_paletteWatcher.setAppearanceProvider([this] {
       AppearanceRequest request;
-      if (m_appearanceMode == "system") {
+      if (m_appearanceMode == "pollen") {
+        request.mode = AppearanceRequest::Mode::Pollen;
+      } else if (m_appearanceMode == "system") {
         request.mode = AppearanceRequest::Mode::System;
       } else if (m_appearanceMode == "builtin") {
         request.mode = AppearanceRequest::Mode::Builtin;
@@ -1249,6 +1252,10 @@ namespace mpdplayer {
           request.customPath = configDir() / "palettes" /
               (m_appearanceCustom.ends_with(".json") ? m_appearanceCustom : m_appearanceCustom + ".json");
         }
+      } else if (m_appearanceMode == "noctalia") {
+        request.mode = AppearanceRequest::Mode::Noctalia;
+      } else {
+        request.mode = AppearanceRequest::Mode::ShellAuto;
       }
       if (const auto accent = getSetting("appearance.accent");
           accent.has_value() && !accent->empty()) {
@@ -3779,8 +3786,8 @@ namespace mpdplayer {
   }
 
   void Application::resetAppearanceSettings() {
-    m_appearanceMode = "noctalia";
-    setSetting("appearance.mode", "noctalia");
+    m_appearanceMode = "auto";
+    setSetting("appearance.mode", "auto");
     m_appearanceScheme = "auto";
     setSetting("appearance.scheme", "auto");
     m_appearanceBuiltin = "Ayu";

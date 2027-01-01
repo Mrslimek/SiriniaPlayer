@@ -717,7 +717,7 @@ namespace mpdplayer {
     std::string m_streamPortText = "8000";
     // Appearance settings (config.toml [appearance]); the palette
     // watcher reads these through its provider each poll.
-    std::string m_appearanceMode = "noctalia";
+    std::string m_appearanceMode = "auto";
     std::string m_appearanceScheme = "auto";
     bool m_reduceAnimations = false;
     std::string m_appearanceBuiltin = "Ayu";
