@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <malloc.h>
 #include <string>
 #include <system_error>
 
@@ -102,6 +103,14 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
+  // Artwork decoding allocates multi-megabyte raster buffers on the
+  // texture-cache worker threads. With glibc's default dynamic mmap
+  // threshold those buffers migrate into per-thread arenas and stay
+  // resident (~25 MiB per worker) after being freed, because the
+  // fragmented free chunks cannot be trimmed back. Fixing the
+  // threshold keeps large buffers mmap-backed, so freeing them
+  // returns the memory to the OS immediately.
+  (void)mallopt(M_MMAP_THRESHOLD, 64 * 1024);
   // --debug: isolated in-memory configuration (nothing persisted).
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--debug") {
