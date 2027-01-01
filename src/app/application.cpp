@@ -1817,6 +1817,7 @@ namespace mpdplayer {
         break;
       }
       m_library = std::move(update.library);
+      m_libraryLoaded = true;
       m_artists = summarizeArtists(m_library.albums);
       if (!m_testAlbumApplied && !m_testOpenAlbum.empty()) {
         m_testAlbumApplied = true;
@@ -4199,6 +4200,7 @@ namespace mpdplayer {
       m_playbackKind = kind;
     }
     m_library = LibrarySnapshot{};
+    m_libraryLoaded = false;
     m_playlistTracks.clear();
     m_playlistTracksLoaded = false;
     m_selectedPlaylist.clear();
@@ -4711,7 +4713,7 @@ namespace mpdplayer {
       }
     }
     if (m_statsLabel != nullptr) {
-      if (m_library.albums.empty()) {
+      if (m_library.albums.empty() && !m_libraryLoaded) {
         m_statsLabel->setText("Loading library…");
       } else {
         m_statsLabel->setText(std::format("{} albums · {} tracks", m_library.albums.size(), m_library.allTracks.size()));

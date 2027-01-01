@@ -3898,7 +3898,12 @@ namespace mpdplayer {
       content->addChild(std::move(header));
       if (m_visibleAlbums.empty()) {
         if (m_library.albums.empty()) {
-          content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+          if (m_libraryLoaded) {
+            content->addChild(emptyLabel("album", "No albums yet",
+                                         "Connect a music source in Settings → Source to get started."));
+          } else {
+            content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+          }
         } else if (!m_albumsQuery.empty()) {
           content->addChild(emptyLabel("search", "No results",
                                        std::format("No albums matching \"{}\".", m_albumsQuery).c_str()));
@@ -4038,7 +4043,12 @@ namespace mpdplayer {
       }));
       content->addChild(std::move(header));
       if (m_artists.empty()) {
-        content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        if (m_libraryLoaded) {
+          content->addChild(emptyLabel("album", "No artists yet",
+                                       "Connect a music source in Settings → Source to get started."));
+        } else {
+          content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        }
       } else if (m_visibleArtists.empty()) {
         content->addChild(emptyLabel("search", "No results", std::format("No artists matching \"{}\".", m_artistsQuery).c_str()));
       } else if (m_artistsGridView) {
@@ -4089,7 +4099,12 @@ namespace mpdplayer {
       }
       content->addChild(std::move(header));
       if (m_library.allTracks.empty()) {
-        content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        if (m_libraryLoaded) {
+          content->addChild(emptyLabel("album", "No tracks yet",
+                                       "Connect a music source in Settings → Source to get started."));
+        } else {
+          content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        }
       } else if (m_visibleTracks.empty()) {
         content->addChild(emptyLabel("search", "No results", std::format("No tracks matching \"{}\".", m_tracksQuery).c_str()));
       } else {
@@ -4239,7 +4254,11 @@ namespace mpdplayer {
       content->addChild(std::move(header));
 
       if (m_artistAlbums.empty() && m_artistTracks.empty()) {
-        content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        if (m_libraryLoaded) {
+          content->addChild(emptyLabel("album", "No music by this artist"));
+        } else {
+          content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        }
         break;
       }
 

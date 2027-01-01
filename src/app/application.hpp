@@ -519,6 +519,9 @@ namespace mpdplayer {
 
     // Library / playback state, mutated only on the UI thread.
     LibrarySnapshot m_library;
+    // True once a Library snapshot arrived for the current browse
+    // source; distinguishes "still loading" from "loaded but empty".
+    bool m_libraryLoaded = false;
     PlaybackSnapshot m_playback;
     std::vector<ArtistInfo> m_artists;
     Page m_page = Page::Albums;
