@@ -12,10 +12,12 @@ namespace mpdplayer {
   // connection on the default main context like FolderChooser; call
   // poll() from the UI loop regularly. Degrades to NoPreference when the
   // portal is unavailable.
+  // Values follow org.freedesktop.portal.Settings `color-scheme`:
+  // 1 = prefer dark, 2 = prefer light (see the D-Bus interface XML).
   enum class PortalColorScheme : int {
     NoPreference = 0,
-    Light = 1,
-    Dark = 2,
+    Dark = 1,
+    Light = 2,
   };
 
   class PortalAppearance {
@@ -36,7 +38,6 @@ namespace mpdplayer {
     static void onSettingChanged(GDBusConnection* connection, const char* senderName, const char* objectPath,
                                  const char* interfaceName, const char* signalName, GVariant* parameters,
                                  void* userData);
-    static void onReadDone(GObject* source, GAsyncResult* result, void* userData);
     void storeScheme(GVariant* valueVariant);
 
     std::mutex m_mutex;
