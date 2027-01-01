@@ -5904,7 +5904,7 @@ namespace mpdplayer {
                           },
                       })));
         }
-        {
+        if (m_appearanceMode == "builtin" || m_appearanceMode == "custom") {
           // Luciole input pattern: commit on Enter/focus-loss only, so
           // partial typing never changes the palette mid-edit. An
           // empty field clears the override; invalid text reverts to
@@ -5942,7 +5942,7 @@ namespace mpdplayer {
               .onFocusLoss = commitAccent,
           }));
           settingsRow(cardBody, "Accent color",
-                      "Overrides the primary color in every palette mode. Applies on Enter or when "
+                      "Overrides the primary color of the builtin/custom palette. Applies on Enter or when "
                       "leaving the field; clear the field to restore the palette default.",
                       std::move(controls));
         }

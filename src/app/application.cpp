@@ -1257,9 +1257,14 @@ namespace mpdplayer {
       } else {
         request.mode = AppearanceRequest::Mode::ShellAuto;
       }
-      if (const auto accent = getSetting("appearance.accent");
-          accent.has_value() && !accent->empty()) {
-        request.accent = *accent;
+      // Accent only applies to the palettes Sirinia itself picks
+      // (Builtin/Custom); shell-driven modes keep the shell primary.
+      // The stored value is kept and reapplies on returning to them.
+      if (m_appearanceMode == "builtin" || m_appearanceMode == "custom") {
+        if (const auto accent = getSetting("appearance.accent");
+            accent.has_value() && !accent->empty()) {
+          request.accent = *accent;
+        }
       }
       switch (m_portalAppearance.scheme()) {
       case PortalColorScheme::Light: request.portalLight = true; break;
