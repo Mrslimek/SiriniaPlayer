@@ -12,14 +12,18 @@
 #include "render/render_context.h"
 #include "render/scene/input_dispatcher.h"
 #include "system/folder_chooser.hpp"
+#include "system/window_surface.hpp"
+#include "system/portal_appearance.hpp"
 #include "system/icon_resolver.hpp"
 #include "system/mpris_server.hpp"
 #include "ui/adapters.hpp"
 #include "ui/controls/scroll_view.h"
+#include "ui/controls/select_dropdown_popup.h"
 #include "wayland/wayland_connection.h"
 
 #include <array>
 #include <chrono>
+#include <map>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -117,6 +121,9 @@ namespace mpdplayer {
   // merging across sources). Persisted as `backend.kind`.
   enum class BackendKind : std::uint8_t { Mpd, Local, Mock };
 
+  // Sirinia's user config directory ($XDG_CONFIG_HOME/sirinia).
+  [[nodiscard]] std::filesystem::path siriniaConfigDir();
+
   // Debug mode (--debug): all configuration/state lives in memory
   // only; nothing is read from or written to the user's settings.
   void enableDebugMode();
@@ -140,6 +147,13 @@ namespace mpdplayer {
     [[nodiscard]] std::string artPathForArtist(const std::string& name);
     void requestArtistArtwork(const std::string& name);
     void setArtistImagesEnabled(bool enabled);
+    void setAppearanceMode(const std::string& mode);
+    void setAppearanceScheme(const std::string& scheme);
+    void setReduceAnimations(bool reduce);
+    void setCornerRadiusScale(double scale);
+    void setAppearanceBuiltin(const std::string& name);
+    void setWindowControlsEnabled(bool enabled);
+    void resetAppearanceSettings();
     // Settings → MPD stream hint values (`mpd.streamPort` /
     // `mpd.streamPath`): commit on Enter/focus-loss, revert on invalid.
     void commitStreamPort(const std::string& text);
@@ -312,6 +326,9 @@ namespace mpdplayer {
     void registerSettingsRow(Node* node, int card, int page, const std::string& text);
     void applySettingsSearch();
     void selectSettingsSection(int index);
+    void updateSettingsTitle();
+    void onSettingsResetClicked();
+    void disarmSettingsReset();
     void clearSettingsSearch();
     void openSettingsDialog();
     void closeSettingsDialog();
@@ -438,6 +455,9 @@ namespace mpdplayer {
     std::unique_ptr<WaylandClipboard> m_clipboard;
     GlSharedContext m_glShared;
     RenderContext m_renderContext;
+    // Dropdown host for Select controls (popup child of the main
+    // toplevel); declared after connection/renderer so it destructs first.
+    SelectDropdownPopup m_selectDropdown;
     AsyncTextureCache m_asyncTextures;
     AnimationManager m_animations;
     InputDispatcher m_inputDispatcher;
@@ -465,8 +485,9 @@ namespace mpdplayer {
     FolderChooser m_folderChooser;
     bool m_localStreamPlayback = false; // opt-in; loaded from settings at startup
     NoctaliaPaletteWatcher m_paletteWatcher;
+    PortalAppearance m_portalAppearance;
 
-    std::unique_ptr<ToplevelSurface> m_surface;
+    std::unique_ptr<SiriniaWindowSurface> m_surface;
     std::unique_ptr<Node> m_sceneRoot;
     // Playback bar subtree, built once and reattached across scene
     // rebuilds so its layout never shifts when pages toggle.
@@ -498,6 +519,9 @@ namespace mpdplayer {
 
     // Library / playback state, mutated only on the UI thread.
     LibrarySnapshot m_library;
+    // True once a Library snapshot arrived for the current browse
+    // source; distinguishes "still loading" from "loaded but empty".
+    bool m_libraryLoaded = false;
     PlaybackSnapshot m_playback;
     std::vector<ArtistInfo> m_artists;
     Page m_page = Page::Albums;
@@ -642,6 +666,9 @@ namespace mpdplayer {
     std::vector<Flex*> m_settingsHeadings;
     std::vector<Button*> m_settingsNavButtons;
     Input* m_settingsSearchInput = nullptr;
+    Label* m_settingsTitle = nullptr;
+    Button* m_settingsResetButton = nullptr;
+    bool m_settingsResetArmed = false;
     // Name-prompt / confirm modal (playlist create, rename, save-as,
     // destructive confirms). One reusable dialog, purpose-driven.
     enum class PromptPurpose : std::uint8_t {
@@ -690,6 +717,15 @@ namespace mpdplayer {
     unsigned m_streamPort = 8000;
     std::string m_streamPath = "mpd.flac";
     std::string m_streamPortText = "8000";
+    // Appearance settings (config.toml [appearance]); the palette
+    // watcher reads these through its provider each poll.
+    std::string m_appearanceMode = "auto";
+    std::string m_appearanceScheme = "auto";
+    bool m_reduceAnimations = false;
+    std::string m_appearanceBuiltin = "Ayu";
+    std::string m_appearanceNote;
+    bool m_windowControls = false;
+    bool m_windowFullscreen = false;
     std::string m_streamPathText = "mpd.flac";
     std::string m_streamSettingsError;
     Input* m_streamPortInput = nullptr;

@@ -10,6 +10,8 @@
 #include "core/log.h"
 #include "core/timer_manager.h"
 #include "core/ui_phase.h"
+#include "render/animation/motion_service.h"
+#include "ui/style.h"
 #include "render/backend/render_backend.h"
 #include "render/codecs/codecs.h"
 #include "render/codecs/icon_color_scheme.h"
@@ -26,7 +28,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
+#include <charconv>
 #include <fstream>
+#include <map>
 #include <format>
 #include <linux/input-event-codes.h>
 #include <poll.h>
@@ -71,9 +75,21 @@ namespace mpdplayer {
       }
     }
 
-    std::filesystem::path uiSettingsPath() { return stateDir() / "settings.txt"; }
+    std::filesystem::path configDir() {
+      if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg != nullptr && xdg[0] != '\0') {
+        return std::filesystem::path(xdg) / "sirinia";
+      }
+      if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+        return std::filesystem::path(home) / ".config" / "sirinia";
+      }
+      return "/tmp/sirinia";
+    }
 
-    std::filesystem::path searchHistoryPath() { return uiSettingsPath().parent_path() / "search-history.txt"; }
+    std::filesystem::path configSettingsPath() { return configDir() / "config.toml"; }
+    std::filesystem::path stateSettingsPath() { return stateDir() / "state.toml"; }
+    std::filesystem::path legacySettingsPath() { return stateDir() / "settings.txt"; }
+
+    std::filesystem::path searchHistoryPath() { return stateDir() / "search-history.txt"; }
 
     // Debug mode (--debug): settings live only in this map; the real
     // settings file is neither read nor written during the session.
@@ -114,21 +130,425 @@ namespace mpdplayer {
       }
     }
 
+    // Settings store: TOML files behind the flat string key API.
+    // Genuine configuration lives in $XDG_CONFIG_HOME/sirinia/config.toml;
+    // ephemeral UI state in $XDG_STATE_HOME/sirinia/state.toml. Keys are
+    // dotted ("mpd.host" -> [mpd] host); values keep legacy string
+    // semantics for callers ("1"/"0" for booleans, comma-joined for
+    // arrays) while the file stores typed TOML values.
+    struct SettingsEntry {
+      std::string flat;
+      std::string toml;
+    };
+
+    std::map<std::string, SettingsEntry> g_configSettings;
+    std::map<std::string, SettingsEntry> g_stateSettings;
+    bool g_settingsLoaded = false;
+
+    bool settingsIsConfigKey(std::string_view key) {
+      if (key == "artistImages" || key == "sidebar.hidden") {
+        return true;
+      }
+      constexpr std::string_view kConfigPrefixes[] = {"mpd.",     "local.",     "sources.", "backend.",
+                                                      "bind.",    "stream.",    "onboarding.", "appearance.",
+                                                      "activation."};
+      for (const std::string_view prefix : kConfigPrefixes) {
+        if (key.starts_with(prefix)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    bool settingsIsBoolKey(std::string_view key) {
+      constexpr std::string_view kBoolKeys[] = {"artistImages", "onboarding.done", "mpd.setupDone",
+                                                "sources.mpd", "sources.local", "stream.localPlayback"};
+      for (const std::string_view candidate : kBoolKeys) {
+        if (key == candidate) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    bool settingsIsIntKey(std::string_view key) {
+      constexpr std::string_view kIntKeys[] = {"mpd.port", "mpd.streamPort", "sidebarWidth", "view.gridZoom",
+                                               "activation.clicks"};
+      for (const std::string_view candidate : kIntKeys) {
+        if (key == candidate) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    std::string tomlQuote(std::string_view value) {
+      std::string out = "\"";
+      for (const char c : value) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+          if (static_cast<unsigned char>(c) < 0x20U) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04X", static_cast<unsigned char>(c));
+            out += buf;
+          } else {
+            out += c;
+          }
+        }
+      }
+      out += '"';
+      return out;
+    }
+
+    SettingsEntry makeSettingsEntry(const std::string& key, const std::string& flat) {
+      if (settingsIsBoolKey(key)) {
+        const bool on = flat == "1" || flat == "true";
+        return {on ? "1" : "0", on ? "true" : "false"};
+      }
+      if (settingsIsIntKey(key)) {
+        long long parsed = 0;
+        const char* first = flat.data();
+        const char* last = first + flat.size();
+        if (const auto result = std::from_chars(first, last, parsed); result.ec == std::errc{} && result.ptr == last) {
+          return {std::to_string(parsed), std::to_string(parsed)};
+        }
+      }
+      if (key == "columns.tracks") {
+        std::string literal = "[";
+        bool firstItem = true;
+        std::size_t begin = 0;
+        while (begin <= flat.size()) {
+          const std::size_t comma = flat.find(',', begin);
+          const std::string item =
+              flat.substr(begin, comma == std::string::npos ? std::string::npos : comma - begin);
+          const std::size_t firstNonSpace = item.find_first_not_of(" \t");
+          const std::string trimmed = firstNonSpace == std::string::npos
+              ? std::string{}
+              : item.substr(firstNonSpace, item.find_last_not_of(" \t") - firstNonSpace + 1);
+          if (!trimmed.empty()) {
+            if (!firstItem) {
+              literal += ", ";
+            }
+            literal += tomlQuote(trimmed);
+            firstItem = false;
+          }
+          if (comma == std::string::npos) {
+            break;
+          }
+          begin = comma + 1;
+        }
+        literal += ']';
+        return {flat, literal};
+      }
+      return {flat, tomlQuote(flat)};
+    }
+
+    void appendUtf8(std::string& out, std::uint32_t codepoint) {
+      if (codepoint < 0x80U) {
+        out += static_cast<char>(codepoint);
+      } else if (codepoint < 0x800U) {
+        out += static_cast<char>(0xC0U | (codepoint >> 6U));
+        out += static_cast<char>(0x80U | (codepoint & 0x3FU));
+      } else if (codepoint < 0x10000U) {
+        out += static_cast<char>(0xE0U | (codepoint >> 12U));
+        out += static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU));
+        out += static_cast<char>(0x80U | (codepoint & 0x3FU));
+      } else {
+        out += static_cast<char>(0xF0U | (codepoint >> 18U));
+        out += static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3FU));
+        out += static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU));
+        out += static_cast<char>(0x80U | (codepoint & 0x3FU));
+      }
+    }
+
+    std::optional<std::pair<std::string, std::size_t>> parseTomlBasicString(std::string_view text, std::size_t pos) {
+      if (pos >= text.size() || text[pos] != '"') {
+        return std::nullopt;
+      }
+      std::string out;
+      for (++pos; pos < text.size(); ++pos) {
+        const char c = text[pos];
+        if (c == '"') {
+          return std::pair{out, pos + 1};
+        }
+        if (c != '\\') {
+          out += c;
+          continue;
+        }
+        if (++pos >= text.size()) {
+          return std::nullopt;
+        }
+        switch (text[pos]) {
+        case '"': out += '"'; break;
+        case '\\': out += '\\'; break;
+        case 'n': out += '\n'; break;
+        case 'r': out += '\r'; break;
+        case 't': out += '\t'; break;
+        case 'b': out += '\b'; break;
+        case 'f': out += '\f'; break;
+        case 'u':
+        case 'U': {
+          const std::size_t digits = text[pos] == 'u' ? 4 : 8;
+          if (pos + digits >= text.size()) {
+            return std::nullopt;
+          }
+          std::uint32_t codepoint = 0;
+          for (std::size_t i = 1; i <= digits; ++i) {
+            const char h = text[pos + i];
+            codepoint <<= 4U;
+            if (h >= '0' && h <= '9') {
+              codepoint += static_cast<std::uint32_t>(h - '0');
+            } else if (h >= 'a' && h <= 'f') {
+              codepoint += static_cast<std::uint32_t>(h - 'a' + 10);
+            } else if (h >= 'A' && h <= 'F') {
+              codepoint += static_cast<std::uint32_t>(h - 'A' + 10);
+            } else {
+              return std::nullopt;
+            }
+          }
+          pos += digits;
+          appendUtf8(out, codepoint);
+          break;
+        }
+        default: return std::nullopt;
+        }
+      }
+      return std::nullopt;
+    }
+
+    SettingsEntry parseTomlValue(std::string_view text) {
+      std::string_view value = text;
+      while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+        value.remove_prefix(1);
+      }
+      while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r')) {
+        value.remove_suffix(1);
+      }
+      if (value == "true" || value == "false") {
+        return {value == "true" ? "1" : "0", std::string(value)};
+      }
+      if (!value.empty() && value.front() == '"') {
+        if (const auto parsed = parseTomlBasicString(value, 0); parsed.has_value()) {
+          return {parsed->first, tomlQuote(parsed->first)};
+        }
+      }
+      if (value.size() >= 2 && value.front() == '\'' && value.back() == '\'') {
+        const std::string inner(value.substr(1, value.size() - 2));
+        return {inner, tomlQuote(inner)};
+      }
+      if (!value.empty() && value.front() == '[' && value.back() == ']') {
+        std::string flat;
+        std::string literal = "[";
+        std::size_t pos = 1;
+        bool firstItem = true;
+        while (pos < value.size()) {
+          while (pos < value.size() && (value[pos] == ' ' || value[pos] == '\t' || value[pos] == '\n' || value[pos] == ',')) {
+            ++pos;
+          }
+          if (pos >= value.size() || value[pos] == ']') {
+            break;
+          }
+          std::size_t end = pos;
+          if (value[pos] == '"' || value[pos] == '\'') {
+            const char quote = value[pos];
+            ++end;
+            while (end < value.size() && value[end] != quote) {
+              if (quote == '"' && value[end] == '\\' && end + 1 < value.size()) {
+                ++end;
+              }
+              ++end;
+            }
+            ++end;
+          } else {
+            while (end < value.size() && value[end] != ',' && value[end] != ']') {
+              ++end;
+            }
+          }
+          const SettingsEntry item = parseTomlValue(value.substr(pos, end - pos));
+          if (!firstItem) {
+            flat += ',';
+            literal += ", ";
+          }
+          flat += item.flat;
+          literal += item.toml;
+          firstItem = false;
+          pos = end;
+        }
+        literal += ']';
+        return {flat, literal};
+      }
+      long long parsedInt = 0;
+      {
+        std::string cleaned;
+        for (const char c : value) {
+          if (c != '_') {
+            cleaned += c;
+          }
+        }
+        const char* first = cleaned.data();
+        const char* last = first + cleaned.size();
+        if (const auto result = std::from_chars(first, last, parsedInt); result.ec == std::errc{} && result.ptr == last) {
+          return {std::to_string(parsedInt), std::to_string(parsedInt)};
+        }
+      }
+      return {std::string(value), std::string(value)};
+    }
+
+    void loadTomlSettingsFile(const std::filesystem::path& path, std::map<std::string, SettingsEntry>& target) {
+      std::ifstream in(path);
+      if (!in) {
+        return;
+      }
+      std::string section;
+      std::string line;
+      while (std::getline(in, line)) {
+        std::string_view view = line;
+        while (!view.empty() && (view.front() == ' ' || view.front() == '\t')) {
+          view.remove_prefix(1);
+        }
+        if (view.empty() || view.front() == '#' || view.front() == '\r') {
+          continue;
+        }
+        if (view.front() == '[') {
+          const std::size_t close = view.find(']');
+          if (close != std::string_view::npos) {
+            section = std::string(view.substr(1, close - 1));
+          }
+          continue;
+        }
+        const std::size_t equal = view.find('=');
+        if (equal == std::string_view::npos) {
+          continue;
+        }
+        std::string_view name = view.substr(0, equal);
+        while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) {
+          name.remove_suffix(1);
+        }
+        std::string rawValue(view.substr(equal + 1));
+        std::string_view rawView = rawValue;
+        while (!rawView.empty() && (rawView.front() == ' ' || rawView.front() == '\t')) {
+          rawView.remove_prefix(1);
+        }
+        if (!rawView.empty() && rawView.front() == '[' && rawView.find(']') == std::string_view::npos) {
+          std::string extra;
+          while (std::getline(in, extra)) {
+            rawValue += "\n" + extra;
+            if (extra.find(']') != std::string::npos) {
+              break;
+            }
+          }
+        }
+        const std::string fullKey = section.empty() ? std::string(name) : section + "." + std::string(name);
+        target[fullKey] = parseTomlValue(rawValue);
+      }
+    }
+
+    bool writeTomlSettingsFile(const std::filesystem::path& path, const std::map<std::string, SettingsEntry>& source) {
+      std::map<std::string, std::map<std::string, std::string>> grouped;
+      for (const auto& [key, entry] : source) {
+        const std::size_t dot = key.find('.');
+        if (dot == std::string::npos) {
+          grouped[""][key] = entry.toml;
+        } else {
+          grouped[key.substr(0, dot)][key.substr(dot + 1)] = entry.toml;
+        }
+      }
+      std::error_code ec;
+      std::filesystem::create_directories(path.parent_path(), ec);
+      const std::filesystem::path tmpPath = path.string() + ".tmp";
+      {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+          kLog.warn("could not write settings to {}", path.string());
+          return false;
+        }
+        out << "# Sirinia settings - generated file, hand-editable.\n";
+        for (const auto& [section, entries] : grouped) {
+          if (!section.empty()) {
+            out << "\n[" << section << "]\n";
+          }
+          for (const auto& [name, literal] : entries) {
+            out << name << " = " << literal << "\n";
+          }
+        }
+        out.flush();
+        if (!out) {
+          kLog.warn("could not write settings to {}", path.string());
+          std::filesystem::remove(tmpPath, ec);
+          return false;
+        }
+      }
+      std::filesystem::rename(tmpPath, path, ec);
+      if (ec) {
+        kLog.warn("could not write settings to {}", path.string());
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+      }
+      return true;
+    }
+
+    void ensureSettingsLoaded() {
+      if (g_settingsLoaded) {
+        return;
+      }
+      g_settingsLoaded = true;
+      if (g_debugMode) {
+        return;
+      }
+      std::error_code ec;
+      const bool hasToml = std::filesystem::exists(configSettingsPath(), ec) ||
+          std::filesystem::exists(stateSettingsPath(), ec);
+      if (hasToml) {
+        loadTomlSettingsFile(configSettingsPath(), g_configSettings);
+        loadTomlSettingsFile(stateSettingsPath(), g_stateSettings);
+        return;
+      }
+      const std::filesystem::path legacy = legacySettingsPath();
+      if (!std::filesystem::exists(legacy, ec)) {
+        return;
+      }
+      std::ifstream in(legacy);
+      std::string line;
+      while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+          line.pop_back();
+        }
+        const std::size_t equal = line.find('=');
+        if (equal == std::string::npos || equal == 0) {
+          continue;
+        }
+        const std::string key = line.substr(0, equal);
+        const std::string value = line.substr(equal + 1);
+        if (settingsIsConfigKey(key)) {
+          g_configSettings[key] = makeSettingsEntry(key, value);
+        } else {
+          g_stateSettings[key] = makeSettingsEntry(key, value);
+        }
+      }
+      writeTomlSettingsFile(configSettingsPath(), g_configSettings);
+      writeTomlSettingsFile(stateSettingsPath(), g_stateSettings);
+      std::filesystem::path backup = legacy;
+      backup += ".bak";
+      std::filesystem::rename(legacy, backup, ec);
+      kLog.info("migrated settings.txt to config.toml/state.toml (backup: {})", backup.string());
+    }
+
     std::optional<std::string> getSetting(const std::string& key) {
       if (g_debugMode) {
         const auto it = g_debugSettings.find(key);
         return it == g_debugSettings.end() ? std::nullopt : std::optional<std::string>(it->second);
       }
-      std::ifstream in(uiSettingsPath());
-      std::string line;
-      const std::string prefix = key + "=";
-      while (std::getline(in, line)) {
-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-          line.pop_back();
-        }
-        if (line.starts_with(prefix)) {
-          return line.substr(prefix.size());
-        }
+      ensureSettingsLoaded();
+      if (const auto it = g_configSettings.find(key); it != g_configSettings.end()) {
+        return it->second.flat;
+      }
+      if (const auto it = g_stateSettings.find(key); it != g_stateSettings.end()) {
+        return it->second.flat;
       }
       return std::nullopt;
     }
@@ -138,29 +558,15 @@ namespace mpdplayer {
         g_debugSettings[key] = value;
         return;
       }
-      const auto path = uiSettingsPath();
-      const std::string prefix = key + "=";
-      std::vector<std::string> lines;
-      {
-        std::ifstream in(path);
-        std::string line;
-        while (std::getline(in, line)) {
-          if (!line.starts_with(prefix)) {
-            lines.push_back(line);
-          }
-        }
+      ensureSettingsLoaded();
+      const SettingsEntry entry = makeSettingsEntry(key, value);
+      if (settingsIsConfigKey(key)) {
+        g_configSettings[key] = entry;
+        writeTomlSettingsFile(configSettingsPath(), g_configSettings);
+      } else {
+        g_stateSettings[key] = entry;
+        writeTomlSettingsFile(stateSettingsPath(), g_stateSettings);
       }
-      std::error_code ec;
-      std::filesystem::create_directories(path.parent_path(), ec);
-      std::ofstream out(path, std::ios::binary | std::ios::trunc);
-      if (!out) {
-        kLog.warn("could not write settings to {}", path.string());
-        return;
-      }
-      for (const auto& line : lines) {
-        out << line << '\n';
-      }
-      out << prefix << value << '\n';
     }
 
     bool loadArtistImagesEnabled() {
@@ -621,7 +1027,9 @@ namespace mpdplayer {
 
   bool debugModeEnabled() { return g_debugMode; }
 
-  Application::Application() {
+  std::filesystem::path siriniaConfigDir() { return configDir(); }
+
+  Application::Application() : m_selectDropdown(m_wayland, m_renderContext) {
     m_browseKind = backendKindFromSetting();
     m_localMusicDir = loadLocalMusicDirSetting();
     m_localDirText = m_localMusicDir;
@@ -761,6 +1169,23 @@ namespace mpdplayer {
     m_artistImagesEnabled = loadArtistImagesEnabled();
     m_artistArtwork.setEnabled(m_artistImagesEnabled);
     m_sidebarWidth = loadSidebarWidthSetting();
+    m_appearanceMode = getSetting("appearance.mode").value_or("auto");
+    if (m_appearanceMode == "custom" || m_appearanceMode == "system") {
+      // Custom and System modes were removed (see ROADMAP backlog);
+      // stored custom/accent keys are inert and cleared by Reset.
+      m_appearanceMode = "auto";
+    }
+    m_appearanceBuiltin = getSetting("appearance.builtin").value_or("Ayu");
+    m_windowControls = getSetting("appearance.windowControls").value_or("0") == "1";
+    m_appearanceScheme = getSetting("appearance.scheme").value_or("auto");
+    m_reduceAnimations = getSetting("appearance.reduceAnimations").value_or("0") == "1";
+    MotionService::instance().setEnabled(!m_reduceAnimations);
+    if (const auto radius = getSetting("appearance.cornerRadius"); radius.has_value()) {
+      try {
+        Style::setCornerRadiusScale(std::clamp(std::stof(*radius), 0.5F, 2.0F));
+      } catch (const std::exception&) {
+      }
+    }
     std::weak_ptr<void> artistGuard = m_aliveGuard;
     m_artistArtwork.setCallback([this, guard = artistGuard](ArtistArtworkUpdate update) mutable {
       DeferredCall::callLater([this, guard, update = std::move(update)]() mutable {
@@ -811,8 +1236,35 @@ namespace mpdplayer {
       m_folderPath = folder;
       m_page = Page::Folders;
     }
-    // Apply the active Noctalia palette before the first build; the
-    // fallback from main() stays in place when there is none.
+    // Apply the active palette before the first build; the fallback
+    // from main() stays in place when there is none. Appearance
+    // settings (Settings -> Appearance) override the shell source
+    // (Noctalia or Pollen; "auto" follows the running session shell).
+    m_paletteWatcher.setAppearanceProvider([this] {
+      AppearanceRequest request;
+      if (m_appearanceMode == "pollen") {
+        request.mode = AppearanceRequest::Mode::Pollen;
+      } else if (m_appearanceMode == "builtin") {
+        request.mode = AppearanceRequest::Mode::Builtin;
+        request.builtin = m_appearanceBuiltin;
+      } else if (m_appearanceMode == "noctalia") {
+        request.mode = AppearanceRequest::Mode::Noctalia;
+      } else {
+        request.mode = AppearanceRequest::Mode::ShellAuto;
+      }
+      switch (m_portalAppearance.scheme()) {
+      case PortalColorScheme::Light: request.portalLight = true; break;
+      case PortalColorScheme::Dark: request.portalLight = false; break;
+      case PortalColorScheme::NoPreference: break;
+      }
+      if (m_appearanceScheme == "light") {
+        request.systemLight = true;
+      } else if (m_appearanceScheme == "dark") {
+        request.systemLight = false;
+      }
+      return request;
+    });
+    m_portalAppearance.start();
     m_paletteWatcher.poll();
     m_searchHistory = loadSearchHistoryFile();
     for (const KeyAction action : {KeyAction::TogglePause, KeyAction::Next, KeyAction::Previous,
@@ -1040,7 +1492,9 @@ namespace mpdplayer {
     }
     m_output = output;
 
-    m_surface = std::make_unique<ToplevelSurface>(m_wayland);
+    m_surface = std::make_unique<SiriniaWindowSurface>(m_wayland);
+    m_surface->setUseSSD(!m_windowControls);
+    m_surface->setDecorationChangedCallback([this]() { requestRebuild(); });
     m_surface->setRenderContext(&m_renderContext);
     m_surface->setAnimationManager(&m_animations);
     m_surface->setClosedCallback([this] { m_shutdown = true; });
@@ -1048,7 +1502,16 @@ namespace mpdplayer {
       m_output = current;
       requestLayout();
     });
-    m_surface->setConfigureCallback([this](std::uint32_t, std::uint32_t) { requestLayout(); });
+    m_surface->setConfigureCallback([this](std::uint32_t, std::uint32_t) {
+      // Titlebar visibility depends on fullscreen state; rebuild when
+      // it flips (the decoration listener only requests layout).
+      if (m_surface->fullscreen() != m_windowFullscreen) {
+        m_windowFullscreen = m_surface->fullscreen();
+        requestRebuild();
+        return;
+      }
+      requestLayout();
+    });
     m_surface->setPrepareFrameCallback([this](bool needsUpdate, bool needsLayout) {
       prepareFrame(needsUpdate, needsLayout);
     });
@@ -1069,6 +1532,8 @@ namespace mpdplayer {
       return 1;
     }
     m_surface->setOpaque(true);
+    m_selectDropdown.setParent(m_surface->xdgSurface(), m_surface->wlSurface(),
+                               m_wayland.outputForSurface(m_surface->wlSurface()));
 
     const auto dispatchPending = [this]() -> int {
       try {
@@ -1085,6 +1550,12 @@ namespace mpdplayer {
           fn();
         }
       }
+      m_portalAppearance.poll();
+      if (m_paletteWatcher.poll()) {
+        applyIconColorScheme();
+        m_rebuildRequested = true;
+        requestLayout();
+      }
 
       const auto now = std::chrono::steady_clock::now();
       if (now >= m_nextRefresh) {
@@ -1093,11 +1564,6 @@ namespace mpdplayer {
         }
         if (m_playbackWorker != nullptr && m_playbackWorker != m_worker) {
           m_playbackWorker->requestRefresh();
-        }
-        if (m_paletteWatcher.poll()) {
-          applyIconColorScheme();
-          m_rebuildRequested = true;
-          requestLayout();
         }
         m_nextRefresh = now + kRefreshInterval;
       }
@@ -1351,6 +1817,7 @@ namespace mpdplayer {
         break;
       }
       m_library = std::move(update.library);
+      m_libraryLoaded = true;
       m_artists = summarizeArtists(m_library.albums);
       if (!m_testAlbumApplied && !m_testOpenAlbum.empty()) {
         m_testAlbumApplied = true;
@@ -3259,6 +3726,79 @@ namespace mpdplayer {
     requestRebuild();
   }
 
+  void Application::setAppearanceMode(const std::string& mode) {
+    m_appearanceMode = mode;
+    setSetting("appearance.mode", mode);
+    requestRebuild();
+  }
+
+  void Application::setAppearanceBuiltin(const std::string& name) {
+    m_appearanceBuiltin = name;
+    setSetting("appearance.builtin", name);
+    if (m_appearanceMode != "builtin") {
+      m_appearanceMode = "builtin";
+      setSetting("appearance.mode", "builtin");
+    }
+    requestRebuild();
+  }
+
+  void Application::setAppearanceScheme(const std::string& scheme) {
+    m_appearanceScheme = scheme;
+    setSetting("appearance.scheme", scheme);
+    requestRebuild();
+  }
+
+  void Application::setReduceAnimations(bool reduce) {
+    m_reduceAnimations = reduce;
+    setSetting("appearance.reduceAnimations", reduce ? "1" : "0");
+    MotionService::instance().setEnabled(!reduce);
+  }
+
+  void Application::setCornerRadiusScale(double scale) {
+    const float clamped = std::clamp(static_cast<float>(scale), 0.5F, 2.0F);
+    Style::setCornerRadiusScale(clamped);
+    setSetting("appearance.cornerRadius", std::format("{:.2f}", clamped));
+    if (m_surface != nullptr) {
+      m_surface->requestLayout();
+    }
+  }
+
+  void Application::resetAppearanceSettings() {
+    m_appearanceMode = "auto";
+    setSetting("appearance.mode", "auto");
+    m_appearanceScheme = "auto";
+    setSetting("appearance.scheme", "auto");
+    m_appearanceBuiltin = "Ayu";
+    setSetting("appearance.builtin", "Ayu");
+    // Legacy Custom-mode keys (feature removed; see ROADMAP backlog).
+    for (const char* key : {"appearance.custom", "appearance.accent", "appearance.customSecondary",
+                            "appearance.customTertiary", "appearance.customError", "appearance.customSurface",
+                            "appearance.customOnSurface"}) {
+      setSetting(key, "");
+    }
+    m_reduceAnimations = false;
+    setSetting("appearance.reduceAnimations", "0");
+    MotionService::instance().setEnabled(true);
+    Style::setCornerRadiusScale(1.0F);
+    setSetting("appearance.cornerRadius", "1.00");
+    m_windowControls = false;
+    setSetting("appearance.windowControls", "0");
+    if (m_surface != nullptr) {
+      m_surface->setUseSSD(true);
+    }
+    m_appearanceNote.clear();
+    requestRebuild();
+  }
+
+  void Application::setWindowControlsEnabled(bool enabled) {
+    m_windowControls = enabled;
+    setSetting("appearance.windowControls", enabled ? "1" : "0");
+    if (m_surface != nullptr) {
+      m_surface->setUseSSD(!enabled);
+    }
+    requestRebuild();
+  }
+
   void Application::commitStreamPort(const std::string& text) {
     const auto parsed = parseMpdPort(text);
     if (!parsed.has_value()) {
@@ -3660,6 +4200,7 @@ namespace mpdplayer {
       m_playbackKind = kind;
     }
     m_library = LibrarySnapshot{};
+    m_libraryLoaded = false;
     m_playlistTracks.clear();
     m_playlistTracksLoaded = false;
     m_selectedPlaylist.clear();
@@ -3702,6 +4243,31 @@ namespace mpdplayer {
       m_playbackWorker = m_worker;
       m_playbackKind = kind;
       m_playbackCapabilities = m_backendCapabilities;
+    }
+    // Adopt the new source as the playback backend when nothing is
+    // audibly playing on the preserved one: the bar then syncs to the
+    // new backend's current playback state (e.g. an MPD server that is
+    // already streaming) instead of showing the idle old source. An
+    // actively playing preserved backend still wins; the usual
+    // handover applies when the user next plays from the browsed source.
+    if (preservePlayback && m_playbackOwned != nullptr && m_playback.state != PlayState::Play) {
+      m_playbackOwned->setUpdateCallback(nullptr);
+      m_playbackOwned->stop();
+      m_playbackOwned.reset();
+      m_playbackWorker = m_worker;
+      m_playbackKind = kind;
+      m_playbackCapabilities = m_backendCapabilities;
+      m_playback = PlaybackSnapshot{};
+      m_audioOutputs.clear();
+      m_audioOutputsLoaded = false;
+      m_audioOutputsError.clear();
+      if (m_streamPlayer != nullptr) {
+        m_streamPlayer->stop();
+      }
+      clearQueueUndo();
+      m_lyricsUri.clear();
+      m_lyricsLines.clear();
+      m_lyricsLoaded = false;
     }
     if (freshBrowse) {
       attachWorkerCallback(m_worker);
@@ -4147,7 +4713,7 @@ namespace mpdplayer {
       }
     }
     if (m_statsLabel != nullptr) {
-      if (m_library.albums.empty()) {
+      if (m_library.albums.empty() && !m_libraryLoaded) {
         m_statsLabel->setText("Loading library…");
       } else {
         m_statsLabel->setText(std::format("{} albums · {} tracks", m_library.albums.size(), m_library.allTracks.size()));
@@ -4160,6 +4726,17 @@ namespace mpdplayer {
   void Application::onPointerEvent(const PointerEvent& event) {
     if (m_surface == nullptr || m_sceneRoot == nullptr) {
       return;
+    }
+    if (m_selectDropdown.isSelectDropdownOpen()) {
+      if (event.surface == m_selectDropdown.wlSurface()) {
+        m_selectDropdown.onPointerEvent(event);
+        return;
+      }
+      if (event.type == PointerEvent::Type::Button && event.pressed) {
+        // Native-select semantics: a press outside only closes.
+        m_selectDropdown.closeSelectDropdown();
+        return;
+      }
     }
     const bool onThis = event.surface != nullptr && event.surface == m_surface->wlSurface();
     switch (event.type) {
@@ -4557,6 +5134,10 @@ namespace mpdplayer {
       return;
     }
     m_settingsDialogOpen = false;
+    m_selectDropdown.closeSelectDropdown();
+    m_settingsResetArmed = false;
+    m_settingsTitle = nullptr;
+    m_settingsResetButton = nullptr;
     requestRebuild();
   }
 
@@ -5344,6 +5925,10 @@ namespace mpdplayer {
 
   void Application::onKeyboardEvent(const KeyboardEvent& event) {
     if (m_surface == nullptr) {
+      return;
+    }
+    if (m_selectDropdown.isSelectDropdownOpen()) {
+      m_selectDropdown.onKeyboardEvent(event);
       return;
     }
     m_keyboardModifiers = event.modifiers;

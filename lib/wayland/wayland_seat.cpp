@@ -5,8 +5,11 @@
 #include "cursor-shape-v1-client-protocol.h"
 #include "render/scene/input_dispatcher.h"
 
+#include <wayland-cursor.h>
+
 #include <algorithm>
 #include <clocale>
+#include <cstdlib>
 #include <cstring>
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
@@ -79,6 +82,10 @@ double WaylandSeat::userIdleSeconds() const noexcept {
 
 void WaylandSeat::setCursorShapeManager(wp_cursor_shape_manager_v1* manager) { m_cursorShapeManager = manager; }
 
+void WaylandSeat::setShm(wl_shm* shm) { m_shm = shm; }
+
+void WaylandSeat::setCompositor(wl_compositor* compositor) { m_compositor = compositor; }
+
 void WaylandSeat::setPointerEventCallback(PointerEventCallback callback) {
   m_pointerEventCallback = std::move(callback);
 }
@@ -114,10 +121,64 @@ void WaylandSeat::notifyLayoutIfChanged() {
   }
 }
 
-void WaylandSeat::setCursorShape(std::uint32_t serial, std::uint32_t shape) {
-  if (m_cursorShapeDevice == nullptr) {
+void WaylandSeat::applyLegacyCursor(std::uint32_t serial, std::uint32_t shape) {
+  if (m_pointer == nullptr || m_shm == nullptr || m_compositor == nullptr) {
     return;
   }
+  if (!m_cursorThemeTried) {
+    m_cursorThemeTried = true;
+    const char* themeName = std::getenv("XCURSOR_THEME");
+    const char* sizeEnv = std::getenv("XCURSOR_SIZE");
+    const int size = sizeEnv != nullptr ? std::atoi(sizeEnv) : 24;
+    m_cursorTheme = wl_cursor_theme_load(
+        themeName != nullptr && themeName[0] != '\0' ? themeName : "default", size > 0 ? size : 24, m_shm);
+  }
+  if (m_cursorTheme == nullptr) {
+    return;
+  }
+  const char* name = "default";
+  switch (shape) {
+  case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER:
+    name = "pointer";
+    break;
+  case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT:
+    name = "text";
+    break;
+  case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE:
+    name = "move";
+    break;
+  case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRAB:
+  case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING:
+    name = "grabbing";
+    break;
+  default:
+    break;
+  }
+  wl_cursor* cursor = wl_cursor_theme_get_cursor(m_cursorTheme, name);
+  if (cursor == nullptr) {
+    cursor = wl_cursor_theme_get_cursor(m_cursorTheme, "default");
+  }
+  if (cursor == nullptr || cursor->image_count <= 0 || cursor->images[0] == nullptr) {
+    return;
+  }
+  wl_cursor_image* image = cursor->images[0];
+  wl_buffer* buffer = wl_cursor_image_get_buffer(image);
+  if (buffer == nullptr) {
+    return;
+  }
+  wl_surface* cursorSurface = wl_compositor_create_surface(m_compositor);
+  if (cursorSurface == nullptr) {
+    return;
+  }
+  wl_surface_attach(cursorSurface, buffer, 0, 0);
+  wl_pointer_set_cursor(m_pointer, serial, cursorSurface, image->hotspot_x, image->hotspot_y);
+  wl_surface_damage(cursorSurface, 0, 0, static_cast<std::int32_t>(image->width),
+                    static_cast<std::int32_t>(image->height));
+  wl_surface_commit(cursorSurface);
+  wl_surface_destroy(cursorSurface);
+}
+
+void WaylandSeat::setCursorShape(std::uint32_t serial, std::uint32_t shape) {
   // Use the wl_pointer.enter serial for the surface hover lifetime.
   const std::uint32_t effectiveSerial = m_pointerEnterSerial != 0 ? m_pointerEnterSerial : serial;
   if (effectiveSerial == 0) {
@@ -130,7 +191,12 @@ void WaylandSeat::setCursorShape(std::uint32_t serial, std::uint32_t shape) {
   }
   m_lastCursorShapeSerial = effectiveSerial;
   m_lastCursorShape = shape;
-  wp_cursor_shape_device_v1_set_shape(m_cursorShapeDevice, effectiveSerial, shape);
+  if (m_cursorShapeDevice != nullptr) {
+    wp_cursor_shape_device_v1_set_shape(m_cursorShapeDevice, effectiveSerial, shape);
+  } else {
+    // No cursor-shape protocol (e.g. mutter 46): legacy wl_cursor path.
+    applyLegacyCursor(effectiveSerial, shape);
+  }
 }
 
 void WaylandSeat::hideCursor(std::uint32_t serial) {
@@ -177,6 +243,13 @@ void WaylandSeat::forgetSurface(wl_surface* surface) noexcept {
 }
 
 void WaylandSeat::cleanup() {
+  if (m_cursorTheme != nullptr) {
+    wl_cursor_theme_destroy(m_cursorTheme);
+    m_cursorTheme = nullptr;
+  }
+  m_cursorThemeTried = false;
+  m_shm = nullptr;
+  m_compositor = nullptr;
   if (m_cursorShapeDevice != nullptr) {
     wp_cursor_shape_device_v1_destroy(m_cursorShapeDevice);
     m_cursorShapeDevice = nullptr;
@@ -291,6 +364,11 @@ void WaylandSeat::handlePointerEnter(
   self->m_lastPointerX = wl_fixed_to_double(sx);
   self->m_lastPointerY = wl_fixed_to_double(sy);
   self->m_hasPointerPosition = true;
+  if (self->m_cursorShapeDevice == nullptr) {
+    self->m_lastCursorShapeSerial = serial;
+    self->m_lastCursorShape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+    self->applyLegacyCursor(serial, WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+  }
   self->m_pendingPointerEvents.push_back(
       PointerEvent{
           .type = PointerEvent::Type::Enter,

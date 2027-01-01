@@ -8,6 +8,7 @@
 #include "viewporter-client-protocol.h"
 #include "wayland/text_input_service.h"
 #include "xdg-activation-v1-client-protocol.h"
+#include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -38,6 +39,7 @@ namespace {
   constexpr std::uint32_t kXdgActivationVersion = 1;
   constexpr std::uint32_t kFractionalScaleManagerVersion = 1;
   constexpr std::uint32_t kViewporterVersion = 1;
+  constexpr std::uint32_t kDecorationManagerVersion = 1;
   constexpr std::uint32_t kOutputVersion = 4;
   constexpr std::uint32_t kTextInputManagerVersion = 2;
 
@@ -910,6 +912,8 @@ void WaylandConnection::setPopupGrabHost(PopupGrabHost* host) noexcept { m_popup
 PopupGrabHost* WaylandConnection::popupGrabHost() const noexcept { return m_popupGrabHost; }
 wp_viewporter* WaylandConnection::viewporter() const noexcept { return m_viewporter; }
 
+zxdg_decoration_manager_v1* WaylandConnection::decorationManager() const noexcept { return m_decorationManager; }
+
 void WaylandConnection::setOutputMetadataSource(OutputMetadataSource source) {
   m_outputMetadataSource = std::move(source);
 }
@@ -1063,6 +1067,7 @@ void WaylandConnection::bindGlobal(
   if (interfaceName == wl_compositor_interface.name) {
     const auto bindVersion = std::min(version, kCompositorVersion);
     m_compositor = static_cast<wl_compositor*>(wl_registry_bind(registry, name, &wl_compositor_interface, bindVersion));
+    m_seatHandler.setCompositor(m_compositor);
     return;
   }
 
@@ -1077,6 +1082,7 @@ void WaylandConnection::bindGlobal(
   if (interfaceName == wl_shm_interface.name) {
     const auto bindVersion = std::min(version, kShmVersion);
     m_shm = static_cast<wl_shm*>(wl_registry_bind(registry, name, &wl_shm_interface, bindVersion));
+    m_seatHandler.setShm(m_shm);
     return;
   }
 
@@ -1115,6 +1121,13 @@ void WaylandConnection::bindGlobal(
     const auto bindVersion = std::min(version, kXdgActivationVersion);
     m_xdgActivation =
         static_cast<xdg_activation_v1*>(wl_registry_bind(registry, name, &xdg_activation_v1_interface, bindVersion));
+    return;
+  }
+
+  if (interfaceName == zxdg_decoration_manager_v1_interface.name) {
+    const auto bindVersion = std::min(version, kDecorationManagerVersion);
+    m_decorationManager = static_cast<zxdg_decoration_manager_v1*>(
+        wl_registry_bind(registry, name, &zxdg_decoration_manager_v1_interface, bindVersion));
     return;
   }
 
@@ -1219,6 +1232,11 @@ void WaylandConnection::cleanup() {
   if (m_viewporter != nullptr) {
     wp_viewporter_destroy(m_viewporter);
     m_viewporter = nullptr;
+  }
+
+  if (m_decorationManager != nullptr) {
+    zxdg_decoration_manager_v1_destroy(m_decorationManager);
+    m_decorationManager = nullptr;
   }
 
   if (m_textInputManager != nullptr) {

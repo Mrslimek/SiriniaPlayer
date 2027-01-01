@@ -4,6 +4,7 @@
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "core/deferred_call.h"
+#include "core/log.h"
 #include "render/core/renderer.h"
 #include "render/scene/input_area.h"
 #include "ui/builders.h"
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <format>
 #include <linux/input-event-codes.h>
@@ -3112,6 +3114,7 @@ namespace mpdplayer {
         node->setParticipatesInLayout(shown);
       }
     };
+    updateSettingsTitle();
     std::string query = m_settingsQuery;
     for (char& c : query) {
       c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -3182,11 +3185,54 @@ namespace mpdplayer {
     }
   }
 
+  void Application::updateSettingsTitle() {
+    if (m_settingsTitle == nullptr) {
+      return;
+    }
+    if (!m_settingsQuery.empty()) {
+      m_settingsTitle->setText("Settings - Search results");
+      return;
+    }
+    static constexpr const char* kSectionNames[] = {"Source", "Appearance", "Keybindings",
+                                                    "Network", "Sidebar", "About"};
+    const int index = std::clamp(m_settingsSection, 0, static_cast<int>(std::size(kSectionNames)) - 1);
+    const std::string title = std::format("Settings - {}", kSectionNames[index]);
+    static constexpr Logger kTitleLog("settings");
+    kTitleLog.debug("settings title -> {}", title);
+    m_settingsTitle->setText(title);
+  }
+
+  void Application::onSettingsResetClicked() {
+    if (m_settingsResetButton == nullptr) {
+      return;
+    }
+    if (!m_settingsResetArmed) {
+      m_settingsResetArmed = true;
+      m_settingsResetButton->setText("Click again to confirm");
+      m_settingsResetButton->setVariant(ButtonVariant::Destructive);
+      return;
+    }
+    disarmSettingsReset();
+    resetAppearanceSettings();
+  }
+
+  void Application::disarmSettingsReset() {
+    if (!m_settingsResetArmed) {
+      return;
+    }
+    m_settingsResetArmed = false;
+    if (m_settingsResetButton != nullptr) {
+      m_settingsResetButton->setText("Reset All Settings");
+      m_settingsResetButton->setVariant(ButtonVariant::Default);
+    }
+  }
+
   void Application::selectSettingsSection(int index) {
     if (index < 0 || index >= static_cast<int>(m_settingsPages.size())) {
       return;
     }
     m_settingsSection = index;
+    disarmSettingsReset();
     clearSettingsSearch();
     applySettingsSearch();
     if (m_settingsBodyScroll != nullptr) {
@@ -3300,6 +3346,7 @@ namespace mpdplayer {
     root->setSize(w, h);
     root->setAnimationManager(&m_animations);
     m_sceneRoot = std::move(root);
+    m_sceneRoot->setPopupContext(&m_selectDropdown);
 
     auto background = ui::box({
         .width = w,
@@ -3319,6 +3366,56 @@ namespace mpdplayer {
         .width = w,
         .height = h,
     });
+
+    // In-app titlebar with window controls. Shown when forced via
+    // the Appearance toggle, or while the compositor has not granted
+    // server-side decorations on a decoration-capable surface. On
+    // decoration-less compositors (e.g. GNOME/mutter) the toggle
+    // alone decides, so shortcut-only users can hide the buttons.
+    if (m_surface != nullptr && !m_surface->fullscreen() &&
+        (m_windowControls || (m_surface->supportsSSD() && !m_surface->serverDecorated()))) {
+      auto titlebar = ui::row({
+          .align = FlexAlign::Center,
+          .gap = Style::spaceSm,
+          .paddingV = Style::spaceXs,
+          .paddingH = 12.0F,
+          .fill = colorSpecFromRole(ColorRole::SurfaceContainerLow),
+      });
+      Flex* titlebarRaw = titlebar.get();
+      titlebarRaw->addChild(ui::glyph({
+          .glyph = "music",
+          .glyphSize = 18.0F,
+          .color = colorSpecFromRole(ColorRole::Primary),
+      }));
+      titlebarRaw->addChild(ui::label({
+          .text = "Sirinia",
+          .fontSize = Style::fontSizeBody,
+          .fontWeight = FontWeight::Medium,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .flexGrow = 1.0F,
+      }));
+      const auto windowButton = [this](const char* glyph, const char* tooltip,
+                                       void (ToplevelSurface::*action)()) {
+        return ui::button({
+            .glyph = glyph,
+            .glyphSize = Style::baseGlyphSize,
+            .controlHeight = Style::controlHeightSm,
+            .variant = ButtonVariant::Ghost,
+            .tooltip = tooltip,
+            .onClick = [this, action] {
+              if (m_surface != nullptr) {
+                (m_surface.get()->*action)();
+              }
+            },
+            .configure = [](Button& button) { button.setTabStop(false); },
+        });
+      };
+      titlebarRaw->addChild(windowButton("minus", "Minimize window", &ToplevelSurface::minimize));
+      titlebarRaw->addChild(windowButton("square", "Maximize/restore window", &ToplevelSurface::toggleMaximized));
+      titlebarRaw->addChild(windowButton("x", "Close window", &ToplevelSurface::close));
+      main->addChild(std::move(titlebar));
+      main->addChild(ui::separator({.orientation = SeparatorOrientation::HorizontalRule}));
+    }
 
     // Body: sidebar + content.
     auto body = ui::row({
@@ -3801,7 +3898,12 @@ namespace mpdplayer {
       content->addChild(std::move(header));
       if (m_visibleAlbums.empty()) {
         if (m_library.albums.empty()) {
-          content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+          if (m_libraryLoaded) {
+            content->addChild(emptyLabel("album", "No albums yet",
+                                         "Connect a music source in Settings → Source to get started."));
+          } else {
+            content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+          }
         } else if (!m_albumsQuery.empty()) {
           content->addChild(emptyLabel("search", "No results",
                                        std::format("No albums matching \"{}\".", m_albumsQuery).c_str()));
@@ -3941,7 +4043,12 @@ namespace mpdplayer {
       }));
       content->addChild(std::move(header));
       if (m_artists.empty()) {
-        content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        if (m_libraryLoaded) {
+          content->addChild(emptyLabel("album", "No artists yet",
+                                       "Connect a music source in Settings → Source to get started."));
+        } else {
+          content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        }
       } else if (m_visibleArtists.empty()) {
         content->addChild(emptyLabel("search", "No results", std::format("No artists matching \"{}\".", m_artistsQuery).c_str()));
       } else if (m_artistsGridView) {
@@ -3992,7 +4099,12 @@ namespace mpdplayer {
       }
       content->addChild(std::move(header));
       if (m_library.allTracks.empty()) {
-        content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        if (m_libraryLoaded) {
+          content->addChild(emptyLabel("album", "No tracks yet",
+                                       "Connect a music source in Settings → Source to get started."));
+        } else {
+          content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        }
       } else if (m_visibleTracks.empty()) {
         content->addChild(emptyLabel("search", "No results", std::format("No tracks matching \"{}\".", m_tracksQuery).c_str()));
       } else {
@@ -4142,7 +4254,11 @@ namespace mpdplayer {
       content->addChild(std::move(header));
 
       if (m_artistAlbums.empty() && m_artistTracks.empty()) {
-        content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        if (m_libraryLoaded) {
+          content->addChild(emptyLabel("album", "No music by this artist"));
+        } else {
+          content->addChild(emptyLabel("hourglass-empty", "Loading library…"));
+        }
         break;
       }
 
@@ -5166,12 +5282,15 @@ namespace mpdplayer {
             flex.setBorder(colorSpecFromRole(ColorRole::OutlineVariant), Style::borderWidth);
           },
       });
+      m_settingsTitle = nullptr;
+      m_settingsResetButton = nullptr;
       auto dialogHeader = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm});
       dialogHeader->addChild(ui::glyph({
           .glyph = "settings",
           .color = colorSpecFromRole(ColorRole::Primary),
       }));
       dialogHeader->addChild(ui::label({
+          .out = &m_settingsTitle,
           .text = "Settings",
           .fontSize = Style::fontSizeTitle,
           .fontWeight = FontWeight::SemiBold,
@@ -5180,6 +5299,20 @@ namespace mpdplayer {
           .flexGrow = 1.0F,
           .configure = [](Label& label) { label.setUseMarkup(false); },
       }));
+      dialogHeader->addChild(ui::button({
+          .out = &m_settingsResetButton,
+          .text = "Reset All Settings",
+          .glyph = "refresh",
+          .variant = ButtonVariant::Default,
+          .tooltip = "Reset appearance settings to defaults",
+          .minHeight = Style::controlHeightSm,
+          .styleRadius = Style::radiusMd,
+          .onClick = [this] { onSettingsResetClicked(); },
+          .configure = [](Button& button) { button.setTabStop(false); },
+      }));
+      if (m_settingsResetButton != nullptr) {
+        m_settingsResetButton->setOnLeave([this] { disarmSettingsReset(); });
+      }
       dialogHeader->addChild(ui::button({
           .glyph = "x",
           .glyphSize = Style::baseGlyphSize,
@@ -5197,7 +5330,7 @@ namespace mpdplayer {
           ? std::format("{}:{}", m_playback.serverHost, m_playback.serverPort)
           : (m_playback.serverHost.empty() ? "—" : m_playback.serverHost);
       const std::string versionText = m_playback.serverVersion.empty() ? "—" : m_playback.serverVersion;
-      if (m_settingsSection < 0 || m_settingsSection > 4) {
+      if (m_settingsSection < 0 || m_settingsSection > 5) {
         m_settingsSection = 0;
       }
 
@@ -5211,6 +5344,7 @@ namespace mpdplayer {
       m_settingsHeadings.clear();
       m_settingsNavButtons.clear();
       m_settingsSearchInput = nullptr;
+      m_settingsResetArmed = false;
       m_streamPortInput = nullptr;
       m_streamPathInput = nullptr;
       m_settingsNoResults = nullptr;
@@ -5727,6 +5861,98 @@ namespace mpdplayer {
                         },
                         .configure = [](Button& button) { button.setTabStop(false); },
                     })));
+      }
+
+      section("Appearance", "palette");
+      {
+        Flex* cardBody = card("Theme");
+        const int modeIndex = m_appearanceMode == "noctalia" ? 1
+            : m_appearanceMode == "pollen"                   ? 2
+            : m_appearanceMode == "builtin"                  ? 3
+                                                             : 0;
+        settingsRow(cardBody, "Color scheme",
+                    "Automatic follows the palette source's light/dark mode; Dark and Light force the "
+                    "scheme for every palette mode.",
+                    endControl(ui::select({
+                        .options = std::vector<std::string>{"Automatic", "Dark", "Light"},
+                        .selectedIndex = static_cast<std::size_t>(m_appearanceScheme == "dark"   ? 1
+                                                                       : m_appearanceScheme == "light" ? 2
+                                                                                                       : 0),
+                        .fontSize = Style::fontSizeCaption,
+                        .width = 180.0F,
+                        .onSelectionChanged = [this](std::size_t index, std::string_view) {
+                          setAppearanceScheme(index == 1 ? "dark" : index == 2 ? "light" : "auto");
+                        },
+                    })));
+        settingsRow(cardBody, "Color mode",
+                    "Shell (auto) follows the running desktop shell — Pollen or Noctalia. Builtin shows "
+                    "its palette picker below.",
+                    endControl(ui::select({
+                        .options = std::vector<std::string>{"Shell (auto)", "Noctalia", "Pollen", "Builtin"},
+                        .selectedIndex = static_cast<std::size_t>(modeIndex),
+                        .fontSize = Style::fontSizeCaption,
+                        .width = 180.0F,
+                        .onSelectionChanged = [this](std::size_t index, std::string_view) {
+                          setAppearanceMode(index == 1 ? "noctalia"
+                                            : index == 2 ? "pollen"
+                                            : index == 3 ? "builtin"
+                                                         : "auto");
+                        },
+                    })));
+        if (m_appearanceMode == "builtin") {
+          const std::vector<std::string> names = builtinPaletteNames();
+          int builtinIndex = 0;
+          for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+            if (names[static_cast<std::size_t>(i)] == m_appearanceBuiltin) {
+              builtinIndex = i;
+            }
+          }
+          settingsRow(cardBody, "Builtin palette",
+                      "Built-in palette shared with the shells; light/dark follow the color scheme above.",
+                      endControl(ui::select({
+                          .options = names,
+                          .selectedIndex = static_cast<std::size_t>(builtinIndex),
+                          .fontSize = Style::fontSizeCaption,
+                          .width = 180.0F,
+                          .onSelectionChanged = [this, names](std::size_t index, std::string_view) {
+                            if (index < names.size()) {
+                              setAppearanceBuiltin(names[index]);
+                            }
+                          },
+                      })));
+        }
+        {
+          const float radiusScale = Style::cornerRadiusScale();
+          settingsRow(cardBody, "Corner radius",
+                      std::format("Global corner rounding scale ({:.2f}x).", radiusScale).c_str(),
+                      endControl(ui::slider({
+                          .minValue = 0.5,
+                          .maxValue = 2.0,
+                          .step = 0.05,
+                          .value = radiusScale,
+                          .trackHeight = 6.0F,
+                          .thumbSize = 14.0F,
+                          .controlHeight = 20.0F,
+                          .wheelAdjustEnabled = false,
+                          .width = 180.0F,
+                          .tooltip = "Corner radius scale — larger means rounder corners everywhere",
+                          .onValueChanged = [this](double value) { setCornerRadiusScale(value); },
+                          .onDragEnd = [this] { requestRebuild(); },
+                      })));
+        }
+        settingsRow(cardBody, "Reduce animations",
+                    "Minimizes interface animation durations.",
+                    toggleControl(m_reduceAnimations, [this](bool reduce) { setReduceAnimations(reduce); }));
+        if (m_surface != nullptr) {
+          settingsRow(cardBody, "Force in-app window controls",
+                      "Show Sirinia's own minimize / maximize / close buttons. Off hides them (use "
+                      "keyboard shortcuts instead); on compositors with decorations they also stay "
+                      "hidden while decorations are granted.",
+                      toggleControl(m_windowControls, [this](bool enabled) { setWindowControlsEnabled(enabled); }));
+        }
+        if (!m_appearanceNote.empty()) {
+          settingsCaption(cardBody, m_appearanceNote.c_str());
+        }
       }
 
       section("Keybindings", "keyboard");

@@ -20,7 +20,7 @@ add_project_arguments('-DSIRINIA_VERSION="' + meson.project_version() + '"', lan
 noctalia_ui_build_codecs = true
 subdir('lib')
 
-libmpdclient_dep = dependency('libmpdclient', version: '>=2.25')
+libmpdclient_dep = dependency('libmpdclient', version: '>=2.20')
 threads_dep = dependency('threads')
 libcurl_dep = dependency('libcurl')
 nlohmann_json_dep = dependency('nlohmann_json')
@@ -44,6 +44,8 @@ executable('sirinia',
     'src/system/wayland_clipboard.cpp',
     'src/system/local_stream_player.cpp',
     'src/system/folder_chooser.cpp',
+    'src/system/window_surface.cpp',
+    'src/system/portal_appearance.cpp',
     'src/system/mpris_server.cpp',
     'src/theme/noctalia_palette.cpp',
     'src/metadata/artist_artwork.cpp',

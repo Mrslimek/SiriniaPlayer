@@ -23,7 +23,11 @@ namespace mpdplayer {
       Track track;
       const char* uri = mpd_song_get_uri(song);
       track.uri = uri != nullptr ? uri : "";
+#if LIBMPDCLIENT_CHECK_VERSION(2, 24, 0)
       const char* realUri = mpd_song_get_real_uri(song);
+#else
+      const char* realUri = nullptr;
+#endif
       track.realUri = realUri != nullptr ? realUri : "";
       track.title = tagOr(song, MPD_TAG_TITLE);
       track.artist = tagOr(song, MPD_TAG_ARTIST);

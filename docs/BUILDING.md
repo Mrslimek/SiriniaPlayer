@@ -24,9 +24,53 @@ Short aliases: `b` build, `t` test, `i` install, `r` run, `p` pkg.
 Build dir and prefix are overridable: `make build BUILD_DIR=build-rel`,
 `make install PREFIX=/usr/local`.
 
+## Distro dependencies
+
+Verified build environments (2026-12-30, in VMs). The release
+tarball is built on current Arch and therefore needs recent library
+ABIs (e.g. `GLIBCXX_3.4.36`, `libjxl.so.0.13`, `libtag.so.2`); on
+older distributions build from source with the lists below.
+
+Arch:
+
+```bash
+sudo pacman -S base-devel meson ninja pkgconf git nlohmann-json stb \
+  wayland-protocols cairo curl fontconfig freetype2 gdk-pixbuf2 glib2 \
+  glycin harfbuzz libglvnd libjxl libmpdclient libwebp libxkbcommon \
+  taglib librsvg pango wayland
+```
+
+Ubuntu 24.04:
+
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  git meson ninja-build g++ pkg-config nlohmann-json3-dev libstb-dev \
+  wayland-protocols libwayland-dev libxkbcommon-dev libglvnd-dev \
+  libgles2-mesa-dev libcairo2-dev libcurl4-openssl-dev \
+  libfontconfig1-dev libfreetype-dev libgdk-pixbuf-2.0-dev \
+  libglib2.0-dev libharfbuzz-dev libjxl-dev libmpdclient-dev \
+  libwebp-dev libtag1-dev librsvg2-dev libpango1.0-dev
+# optional, for playback tests: mpd mpv mpc
+```
+
+Fedora 44 (note `wayland-protocols-devel`, renamed in Fedora 44):
+
+```bash
+sudo dnf install -y git meson ninja-build gcc-c++ pkgconf \
+  nlohmann-json-devel stb-devel wayland-protocols-devel wayland-devel \
+  libxkbcommon-devel libglvnd-devel cairo-devel libcurl-devel \
+  fontconfig-devel freetype-devel gdk-pixbuf2-devel glib2-devel \
+  harfbuzz-devel libjxl-devel libmpdclient-devel libwebp-devel \
+  taglib-devel librsvg2-devel pango-devel
+# optional, for playback tests: mpd mpv
+```
+
+`stb_image_resize2.h`/`stb_image_write.h` are vendored, so older
+distro `stb` packages (missing `resize2`) build without backfills.
+
 ## Versioning
 
-Three-part scheme `MAJOR.MINOR.PATCH` (current: **0.0.5**):
+Three-part scheme `MAJOR.MINOR.PATCH` (current: **0.0.7**):
 
 - `PATCH` increments after **every merge to master** — the version
   landing on master always bumps it by one (`0.0.1` → `0.0.2` → ...).

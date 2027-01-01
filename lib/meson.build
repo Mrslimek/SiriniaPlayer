@@ -39,12 +39,13 @@ if not _noctalia_ui_gles2_dep.found()
   _noctalia_ui_gles2_dep = dependency('epoxy')
 endif
 
-if not _noctalia_ui_cc.has_header('stb/stb_image_resize2.h')
-  error('noctalia-ui: stb/stb_image_resize2.h not found')
-endif
+# stb_image_resize2.h / stb_image_write.h are vendored in third_party/stb/
+# (distros ship older stb without resize2); other stb headers still come
+# from the system include path.
 
 _noctalia_ui_system_dependencies = [
   dependency('wayland-client'),
+  dependency('wayland-cursor'),
   _noctalia_ui_egl_dep,
   _noctalia_ui_gles2_dep,
   dependency('wayland-egl'),
@@ -96,6 +97,11 @@ foreach _noctalia_ui_p : [
   # wl_data_device.
   ['ext-data-control-v1',
     _noctalia_ui_protos_dir / 'staging/ext-data-control/ext-data-control-v1.xml'],
+  # Local patch (Sirinia): xdg-decoration so the app can detect
+  # server-side decorations and show its own window controls only
+  # when the compositor draws none.
+  ['xdg-decoration-unstable-v1',
+    _noctalia_ui_protos_dir / 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml'],
 ]
   _noctalia_ui_h = custom_target(_noctalia_ui_p[0] + '-client-header',
     input:   _noctalia_ui_p[1],
@@ -229,7 +235,7 @@ endif
 
 # '.' adds both lib/ and its build directory, where the protocol headers above
 # are generated.
-_noctalia_ui_inc = include_directories('.')
+_noctalia_ui_inc = [include_directories('.'), include_directories('third_party', is_system: true)]
 
 noctalia_ui_lib = static_library('noctalia-ui',
   sources: _noctalia_ui_sources + _noctalia_ui_protocol_sources + noctalia_ui_protocol_headers,
