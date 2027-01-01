@@ -611,17 +611,6 @@ namespace mpdplayer {
     return names;
   }
 
-  std::vector<CustomColorRole> customColorRoles() {
-    return {
-        {ColorRole::Primary, "Primary", "appearance.accent"},
-        {ColorRole::Secondary, "Secondary", "appearance.customSecondary"},
-        {ColorRole::Tertiary, "Tertiary", "appearance.customTertiary"},
-        {ColorRole::Error, "Error", "appearance.customError"},
-        {ColorRole::Surface, "Surface", "appearance.customSurface"},
-        {ColorRole::OnSurface, "On surface", "appearance.customOnSurface"},
-    };
-  }
-
   std::optional<Palette> parseNoctaliaPalette(std::string_view json, bool light) {
     const auto version = jsonVersion(json);
     // Format v3 (Pollen custom palettes) keeps the v2 snake_case
@@ -727,51 +716,7 @@ namespace mpdplayer {
     // wallpaper sources have no palette file: keep the fallback.
   }
 
-  bool NoctaliaPaletteWatcher::applyPalette(Palette candidate,
-                                             const std::vector<std::pair<ColorRole, std::string>>& overrides,
-                                             const std::string& what) {
-    // Per-role overrides (Custom mode): surface first so accent
-    // containers derive from it, then each accent family with its
-    // on-color (by luminance) and re-derived container pair —
-    // mirroring expandPaletteColors so overridden roles stay coherent.
-    std::unordered_map<ColorRole, Color> parsed;
-    for (const auto& [role, hex] : overrides) {
-      Color color;
-      if (tryParseHexColor(hex, color)) {
-        parsed[role] = color;
-      }
-    }
-    if (const auto it = parsed.find(ColorRole::Surface); it != parsed.end()) {
-      candidate.surface = it->second;
-      candidate.surfaceContainerLow = lerpColor(candidate.surface, candidate.surfaceContainer, 0.5F);
-      candidate.surfaceContainerHigh =
-          shiftedLightness(candidate.surfaceContainer, 0.04F, 0.60F, 0.40F, m_light);
-      candidate.surfaceContainerHighest =
-          shiftedLightness(candidate.surfaceContainer, 0.08F, 0.55F, 0.45F, m_light);
-    }
-    if (const auto it = parsed.find(ColorRole::OnSurface); it != parsed.end()) {
-      candidate.onSurface = it->second;
-    }
-    const auto applyFamily = [&parsed, &candidate](ColorRole role, Color& target, Color& onTarget, Color& container,
-                                                   Color& onContainer) {
-      const auto it = parsed.find(role);
-      if (it == parsed.end()) {
-        return;
-      }
-      target = it->second;
-      const float luminance = 0.2126F * target.r + 0.7152F * target.g + 0.0722F * target.b;
-      onTarget = luminance > 0.6F ? rgba(0.0F, 0.0F, 0.0F) : rgba(1.0F, 1.0F, 1.0F);
-      container = lerpColor(candidate.surface, target, 0.30F);
-      onContainer = ensureContrast(target, container, 4.5F);
-    };
-    applyFamily(ColorRole::Primary, candidate.primary, candidate.onPrimary, candidate.primaryContainer,
-                candidate.onPrimaryContainer);
-    applyFamily(ColorRole::Secondary, candidate.secondary, candidate.onSecondary, candidate.secondaryContainer,
-                candidate.onSecondaryContainer);
-    applyFamily(ColorRole::Tertiary, candidate.tertiary, candidate.onTertiary, candidate.tertiaryContainer,
-                candidate.onTertiaryContainer);
-    applyFamily(ColorRole::Error, candidate.error, candidate.onError, candidate.errorContainer,
-                candidate.onErrorContainer);
+  bool NoctaliaPaletteWatcher::applyPalette(Palette candidate, const std::string& what) {
     setResolvedThemeLight(m_light);
     if (candidate == palette) {
       return false;
@@ -781,23 +726,23 @@ namespace mpdplayer {
     return true;
   }
 
-  bool NoctaliaPaletteWatcher::loadAndApply(const std::vector<std::pair<ColorRole, std::string>>& overrides) {
+  bool NoctaliaPaletteWatcher::loadAndApply() {
     if (m_palettePath.empty()) {
       if (const auto builtin = builtinPalette(m_builtinName, m_light)) {
-        return applyPalette(*builtin, overrides, "builtin " + m_builtinName);
+        return applyPalette(*builtin, "builtin " + m_builtinName);
       }
-      return applyPalette(fallbackPalette(m_light), overrides, "fallback");
+      return applyPalette(fallbackPalette(m_light), "fallback");
     }
     const auto text = readFile(m_palettePath);
     if (!text.has_value()) {
-      return applyPalette(fallbackPalette(m_light), overrides, "fallback");
+      return applyPalette(fallbackPalette(m_light), "fallback");
     }
     const auto parsed = parseNoctaliaPalette(*text, m_light);
     if (!parsed.has_value()) {
       kLog.warn("ignoring unusable palette {}", m_palettePath.string());
-      return applyPalette(fallbackPalette(m_light), overrides, "fallback");
+      return applyPalette(fallbackPalette(m_light), "fallback");
     }
-    return applyPalette(*parsed, overrides, "palette " + m_palettePath.string());
+    return applyPalette(*parsed, "palette " + m_palettePath.string());
   }
 
   void NoctaliaPaletteWatcher::resolvePollen() {
@@ -831,8 +776,7 @@ namespace mpdplayer {
     // wallpaper sources have no palette file: keep the fallback.
   }
 
-  bool NoctaliaPaletteWatcher::loadPollenAndApply(const std::vector<std::pair<ColorRole, std::string>>& overrides,
-                                                  bool lightHint,
+  bool NoctaliaPaletteWatcher::loadPollenAndApply(bool lightHint,
                                                   const std::optional<bool>& schemeOverride) {
     // Primary: Pollen's generated template palette. [colors] already
     // follows the desktop (including its time-of-day auto mode and
@@ -863,7 +807,7 @@ namespace mpdplayer {
         continue;
       }
       m_light = resolvedLight;
-      return applyPalette(*parsed, overrides, "Pollen " + path.filename().string());
+      return applyPalette(*parsed, "Pollen " + path.filename().string());
     }
     // Fallback when no template palette exists (e.g. the Luciole
     // template is disabled and its file removed): resolve from
@@ -872,16 +816,16 @@ namespace mpdplayer {
     if (!m_pollenPalettePath.empty()) {
       if (const auto text = readFile(m_pollenPalettePath)) {
         if (const auto parsed = parseNoctaliaPalette(*text, m_light)) {
-          return applyPalette(*parsed, overrides, "Pollen palette " + m_pollenPalettePath.string());
+          return applyPalette(*parsed, "Pollen palette " + m_pollenPalettePath.string());
         }
         kLog.warn("ignoring unusable Pollen palette {}", m_pollenPalettePath.string());
       }
-      return applyPalette(fallbackPalette(m_light), overrides, "Pollen fallback");
+      return applyPalette(fallbackPalette(m_light), "Pollen fallback");
     }
     if (const auto builtin = builtinPalette(m_pollenBuiltinName, m_light)) {
-      return applyPalette(*builtin, overrides, "Pollen builtin " + m_pollenBuiltinName);
+      return applyPalette(*builtin, "Pollen builtin " + m_pollenBuiltinName);
     }
-    return applyPalette(fallbackPalette(m_light), overrides, "Pollen fallback");
+    return applyPalette(fallbackPalette(m_light), "Pollen fallback");
   }
 
   bool NoctaliaPaletteWatcher::poll() {
@@ -904,7 +848,7 @@ namespace mpdplayer {
     }
     const bool pollenShell = request.mode == AppearanceRequest::Mode::Pollen ||
                              (request.mode == AppearanceRequest::Mode::ShellAuto && sessionIsPollen());
-    // Explicit shell modes follow their own shell; Builtin/Custom
+    // Explicit shell modes follow their own shell; Builtin
     // Automatic follows the running session's shell (previously it
     // always read Noctalia's mode, even in a Pollen session).
     const std::optional<bool> shellLight = request.mode == AppearanceRequest::Mode::Noctalia ? m_noctaliaLight
@@ -931,10 +875,6 @@ namespace mpdplayer {
       effectivePath.clear();
       effectiveBuiltin = request.builtin;
       break;
-    case AppearanceRequest::Mode::Custom:
-      effectivePath = request.customPath;
-      effectiveBuiltin.clear();
-      break;
     case AppearanceRequest::Mode::Noctalia:
     case AppearanceRequest::Mode::Pollen:
     case AppearanceRequest::Mode::ShellAuto:
@@ -944,28 +884,24 @@ namespace mpdplayer {
     const auto lucioleStamp = pollenShell ? stampOf(lucioleColorsPath()) : std::filesystem::file_time_type{};
     const auto siriniaPollenStamp =
         pollenShell ? stampOf(siriniaPollenThemePath()) : std::filesystem::file_time_type{};
-    std::string overridesSignature;
-    for (const auto& [role, hex] : request.roleOverrides) {
-      overridesSignature += std::to_string(static_cast<int>(role)) + "=" + hex + ",";
-    }
     const std::string signature = std::to_string(static_cast<int>(request.mode)) + "|" + (light ? "1" : "0") +
         "|" + effectiveBuiltin + "|" + effectivePath.string() +
         "|" + std::to_string(paletteStamp.time_since_epoch().count()) +
         "|" + std::to_string(settingsStamp.time_since_epoch().count()) +
         "|" + std::to_string(pollenSettingsStamp.time_since_epoch().count()) +
         "|" + std::to_string(lucioleStamp.time_since_epoch().count()) +
-        "|" + std::to_string(siriniaPollenStamp.time_since_epoch().count()) + "|" + overridesSignature +
+        "|" + std::to_string(siriniaPollenStamp.time_since_epoch().count()) +
         "|" + (pollenShell ? m_pollenBuiltinName + "|" + m_pollenPalettePath.string() : "");
     bool changed = false;
     if (!m_polled || signature != m_signature) {
       m_signature = signature;
       m_light = light;
       if (pollenShell) {
-        changed = loadPollenAndApply(request.roleOverrides, light, request.systemLight);
+        changed = loadPollenAndApply(light, request.systemLight);
       } else {
         m_palettePath = std::move(effectivePath);
         m_builtinName = std::move(effectiveBuiltin);
-        changed = loadAndApply(request.roleOverrides);
+        changed = loadAndApply();
       }
     }
     m_polled = true;

@@ -152,16 +152,6 @@ namespace mpdplayer {
     void setReduceAnimations(bool reduce);
     void setCornerRadiusScale(double scale);
     void setAppearanceBuiltin(const std::string& name);
-    // Custom-mode color editing: fields stage values, Preview shows
-    // them temporarily (revertible), Apply persists them. Nothing
-    // applies on typing/focus-loss.
-    void previewCustomColors(std::map<ColorRole, std::string> staged);
-    void applyCustomColors(std::map<ColorRole, std::string> staged);
-    void revertCustomColors();
-    [[nodiscard]] std::map<ColorRole, std::string> captureCustomColorFields();
-    void previewCustomColorFields();
-    void applyCustomColorFields();
-    void setAppearanceCustom(const std::string& name);
     void setWindowControlsEnabled(bool enabled);
     void resetAppearanceSettings();
     // Settings → MPD stream hint values (`mpd.streamPort` /
@@ -730,20 +720,12 @@ namespace mpdplayer {
     std::string m_appearanceScheme = "auto";
     bool m_reduceAnimations = false;
     std::string m_appearanceBuiltin = "Ayu";
-    std::string m_appearanceCustom;
-    // Custom-mode key-color overrides (stored), field staging, and
-    // the temporary preview set (nullopt = not previewing).
-    std::map<ColorRole, std::string> m_customColors;
-    std::map<ColorRole, std::string> m_customStaged;
-    std::optional<std::map<ColorRole, std::string>> m_customPreview;
-    std::optional<ColorRole> m_colorPickerRole;
     std::string m_appearanceNote;
     bool m_windowControls = false;
     bool m_windowFullscreen = false;
     std::string m_streamPathText = "mpd.flac";
     std::string m_streamSettingsError;
     Input* m_streamPortInput = nullptr;
-    std::array<Input*, 6> m_customColorInputs{};
     Input* m_streamPathInput = nullptr;
     MpdLocalProbe m_setupProbe;
     bool m_setupDialogOpen = false;

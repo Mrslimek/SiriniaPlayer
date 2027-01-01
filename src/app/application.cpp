@@ -1170,14 +1170,12 @@ namespace mpdplayer {
     m_artistArtwork.setEnabled(m_artistImagesEnabled);
     m_sidebarWidth = loadSidebarWidthSetting();
     m_appearanceMode = getSetting("appearance.mode").value_or("auto");
-    m_appearanceBuiltin = getSetting("appearance.builtin").value_or("Ayu");
-    m_appearanceCustom = getSetting("appearance.custom").value_or("");
-    m_customColors.clear();
-    for (const auto& def : customColorRoles()) {
-      if (const auto value = getSetting(def.settingKey); value.has_value() && !value->empty()) {
-        m_customColors[def.role] = *value;
-      }
+    if (m_appearanceMode == "custom") {
+      // Custom color mode was removed (see ROADMAP backlog); stored
+      // custom/accent keys are inert and cleared by Reset.
+      m_appearanceMode = "auto";
     }
+    m_appearanceBuiltin = getSetting("appearance.builtin").value_or("Ayu");
     m_windowControls = getSetting("appearance.windowControls").value_or("0") == "1";
     m_appearanceScheme = getSetting("appearance.scheme").value_or("auto");
     m_reduceAnimations = getSetting("appearance.reduceAnimations").value_or("0") == "1";
@@ -1251,28 +1249,10 @@ namespace mpdplayer {
       } else if (m_appearanceMode == "builtin") {
         request.mode = AppearanceRequest::Mode::Builtin;
         request.builtin = m_appearanceBuiltin;
-      } else if (m_appearanceMode == "custom") {
-        request.mode = AppearanceRequest::Mode::Custom;
-        if (!m_appearanceCustom.empty()) {
-          request.customPath = configDir() / "palettes" /
-              (m_appearanceCustom.ends_with(".json") ? m_appearanceCustom : m_appearanceCustom + ".json");
-        }
       } else if (m_appearanceMode == "noctalia") {
         request.mode = AppearanceRequest::Mode::Noctalia;
       } else {
         request.mode = AppearanceRequest::Mode::ShellAuto;
-      }
-      // Key-color overrides only apply to the user's own Custom
-      // palette; shell-driven modes keep the shell colors and
-      // builtin palettes are offered complete. While previewing,
-      // the staged set replaces the stored one until kept/reverted.
-      if (m_appearanceMode == "custom") {
-        const auto& overrides = m_customPreview.has_value() ? *m_customPreview : m_customColors;
-        for (const auto& [role, hex] : overrides) {
-          if (!hex.empty()) {
-            request.roleOverrides.emplace_back(role, hex);
-          }
-        }
       }
       switch (m_portalAppearance.scheme()) {
       case PortalColorScheme::Light: request.portalLight = true; break;
@@ -3749,12 +3729,6 @@ namespace mpdplayer {
   void Application::setAppearanceMode(const std::string& mode) {
     m_appearanceMode = mode;
     setSetting("appearance.mode", mode);
-    if (mode != "custom") {
-      // A live preview must not leak into other modes.
-      m_customPreview.reset();
-      m_customStaged.clear();
-      m_colorPickerRole.reset();
-    }
     requestRebuild();
   }
 
@@ -3765,112 +3739,6 @@ namespace mpdplayer {
       m_appearanceMode = "builtin";
       setSetting("appearance.mode", "builtin");
     }
-    requestRebuild();
-  }
-
-  void Application::previewCustomColors(std::map<ColorRole, std::string> staged) {
-    // Temporary: the watcher applies the staged set instead of the
-    // stored one; Keep (apply) or Revert ends the preview. Staged
-    // field texts are kept in sync so the rebuild below preserves them.
-    m_customStaged = staged;
-    m_customPreview = std::move(staged);
-    m_colorPickerRole.reset();
-    m_appearanceNote.clear();
-    requestRebuild();
-  }
-
-  void Application::applyCustomColors(std::map<ColorRole, std::string> staged) {
-    m_customColors.clear();
-    for (const auto& def : customColorRoles()) {
-      const auto it = staged.find(def.role);
-      const std::string value = it == staged.end() ? std::string{} : it->second;
-      setSetting(def.settingKey, value);
-      if (!value.empty()) {
-        m_customColors[def.role] = value;
-      }
-    }
-    m_customPreview.reset();
-    m_customStaged.clear();
-    m_colorPickerRole.reset();
-    m_appearanceNote = "Custom colors applied.";
-    requestRebuild();
-  }
-
-  std::map<ColorRole, std::string> Application::captureCustomColorFields() {
-    std::map<ColorRole, std::string> staged;
-    const auto roles = customColorRoles();
-    for (std::size_t i = 0; i < roles.size() && i < m_customColorInputs.size(); ++i) {
-      if (m_customColorInputs[i] == nullptr) {
-        continue;
-      }
-      std::string text = m_customColorInputs[i]->value();
-      const auto first = text.find_first_not_of(" \t");
-      if (first == std::string::npos) {
-        continue;
-      }
-      const auto last = text.find_last_not_of(" \t");
-      text = text.substr(first, last - first + 1);
-      if (text.front() != '#') {
-        text = "#" + text;
-      }
-      staged[roles[i].role] = text;
-    }
-    return staged;
-  }
-
-  void Application::previewCustomColorFields() {
-    auto staged = captureCustomColorFields();
-    for (const auto& [role, hex] : staged) {
-      Color parsed;
-      if (hex.size() != 7 || !tryParseHexColor(hex, parsed)) {
-        std::string label = "color";
-        for (const auto& def : customColorRoles()) {
-          if (def.role == role) {
-            label = def.label;
-          }
-        }
-        m_customStaged = staged;
-        m_appearanceNote = std::format("Invalid hex {} for {}; nothing applied.", hex, label);
-        requestRebuild();
-        return;
-      }
-    }
-    previewCustomColors(std::move(staged));
-  }
-
-  void Application::applyCustomColorFields() {
-    auto staged = captureCustomColorFields();
-    for (const auto& [role, hex] : staged) {
-      Color parsed;
-      if (hex.size() != 7 || !tryParseHexColor(hex, parsed)) {
-        std::string label = "color";
-        for (const auto& def : customColorRoles()) {
-          if (def.role == role) {
-            label = def.label;
-          }
-        }
-        m_customStaged = staged;
-        m_appearanceNote = std::format("Invalid hex {} for {}; nothing applied.", hex, label);
-        requestRebuild();
-        return;
-      }
-    }
-    applyCustomColors(std::move(staged));
-  }
-
-  void Application::revertCustomColors() {
-    m_customPreview.reset();
-    m_customStaged.clear();
-    m_colorPickerRole.reset();
-    m_appearanceNote.clear();
-    requestRebuild();
-  }
-
-  void Application::setAppearanceCustom(const std::string& name) {
-    m_appearanceCustom = name;
-    setSetting("appearance.custom", name);
-    m_appearanceMode = "custom";
-    setSetting("appearance.mode", "custom");
     requestRebuild();
   }
 
@@ -3902,14 +3770,11 @@ namespace mpdplayer {
     setSetting("appearance.scheme", "auto");
     m_appearanceBuiltin = "Ayu";
     setSetting("appearance.builtin", "Ayu");
-    m_appearanceCustom.clear();
-    setSetting("appearance.custom", "");
-    m_customColors.clear();
-    m_customStaged.clear();
-    m_customPreview.reset();
-    m_colorPickerRole.reset();
-    for (const auto& def : customColorRoles()) {
-      setSetting(def.settingKey, "");
+    // Legacy Custom-mode keys (feature removed; see ROADMAP backlog).
+    for (const char* key : {"appearance.custom", "appearance.accent", "appearance.customSecondary",
+                            "appearance.customTertiary", "appearance.customError", "appearance.customSurface",
+                            "appearance.customOnSurface"}) {
+      setSetting(key, "");
     }
     m_reduceAnimations = false;
     setSetting("appearance.reduceAnimations", "0");

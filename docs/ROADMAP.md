@@ -233,6 +233,17 @@ Priority backlog (from the Ubuntu/GNOME VM test, 2026-12-30):
   server as playback source when nothing else is audibly playing
   (never interrupt an active local playback; existing handover
   rules still apply on first play from the browsed source).
+- Custom color mode (revisit properly): removed from the UI
+  2027-01-02 after repeated confusion — accent applying on
+  focus-loss, an unidentifiable baseline canvas when no palette
+  file was imported, and Automatic scheme secretly following
+  Noctalia in a Pollen session. A future version should offer:
+  staged key-color fields (primary/secondary/tertiary/error/
+  surface/text) with a swatch palette picker, Preview (temporary,
+  revertible) vs Apply (persisted) as the only ways to change the
+  canvas, an explicit caption naming the base palette (imported
+  file vs baseline), and palette JSON import/export restored.
+  Stored appearance.custom*/accent keys are inert until then.
 
 ## Priority block — Ubuntu/Fedora portability + settings/appearance rework (2026-12-31)
 
@@ -267,23 +278,17 @@ Settings storage migration (txt → TOML, config/state split):
 
 Appearance tab (Settings; all values in `[appearance]` config):
 
-- Mode: Follow system (portal color-scheme light/dark) / Follow
-  Noctalia (current watcher) / Builtin palette / Custom palette.
-- Builtin picker over the 10 already-ported palettes (Ayu,
-  Catppuccin, Dracula, Eldritch, Gruvbox, Kanagawa, Noctalia, Nord,
+- Mode: Shell (auto, follows the running shell) / Noctalia /
+  Pollen / Follow system (portal color-scheme light/dark) /
+  Builtin palette.
+- Builtin picker over the ported palettes (Ayu, Catppuccin,
+  Dracula, Eldritch, Gruvbox, Kanagawa, Noctalia, Nord, Pollen,
   Rosé Pine, Tokyo-Night); extend the ported table if upstream adds
   more.
-- Custom key colors (primary/secondary/tertiary/error/surface/text)
-  edited in staged fields with a swatch palette picker — typing
-  never applies; [Preview] renders temporarily with a Keep/Revert
-  bar, [Apply] persists. Accent-style overrides are Custom-only
-  (shell modes keep shell colors, builtins stay complete). With no
-  palette file imported, Custom shows the baseline palette for the
-  scheme (Automatic follows the running shell) — captioned as such.
-- Custom palette import/export as JSON (role → hex) using the
-  existing `parseNoctaliaPalette()`; files stored in
-  `~/.config/sirinia/palettes/`, missing roles fall back to the
-  selected builtin. Export current palette for sharing.
+- Custom color mode: removed from the UI (2027-01-02) after
+  repeated confusion; designed again from scratch later — see
+  backlog. Stored custom keys are inert (cleared by Reset) and a
+  stored mode=custom loads as Shell (auto).
 - Optional in-app window controls (close/minimize/fullscreen,
   opt-in): compositors without decorations (GNOME/mutter) get none
   today; avoid duplicating KWin SSD buttons.
