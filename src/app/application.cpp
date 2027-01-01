@@ -1257,10 +1257,11 @@ namespace mpdplayer {
       } else {
         request.mode = AppearanceRequest::Mode::ShellAuto;
       }
-      // Accent only applies to the palettes Sirinia itself picks
-      // (Builtin/Custom); shell-driven modes keep the shell primary.
-      // The stored value is kept and reapplies on returning to them.
-      if (m_appearanceMode == "builtin" || m_appearanceMode == "custom") {
+      // Accent only applies to the user's own Custom palette;
+      // shell-driven modes keep the shell primary and builtin
+      // palettes are offered complete. The stored value is kept
+      // and reapplies on returning to Custom.
+      if (m_appearanceMode == "custom") {
         if (const auto accent = getSetting("appearance.accent");
             accent.has_value() && !accent->empty()) {
           request.accent = *accent;
