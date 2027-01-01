@@ -1,0 +1,110 @@
+name: CI
+
+# Build + unit tests on the verified distros (dependency lists mirror
+# docs/BUILDING.md), the sandbox-MPD playlist integration suite against
+# a throwaway mpd, and a Nix flake build. The release tarball workflow
+# (release.yml, Arch container on tags) is unchanged.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arch
+            image: archlinux:latest
+            install: |
+              pacman -Syu --noconfirm --needed \
+                base-devel meson ninja git pkgconf nlohmann-json stb \
+                wayland-protocols cairo curl fontconfig freetype2 gdk-pixbuf2 \
+                glib2 glycin harfbuzz libglvnd libjxl libmpdclient libwebp \
+                libxkbcommon taglib librsvg pango wayland mpd mpc
+          - name: ubuntu-24.04
+            image: ubuntu:24.04
+            install: |
+              apt-get update && apt-get install -y \
+                git meson ninja-build g++ pkg-config nlohmann-json3-dev \
+                libstb-dev wayland-protocols libwayland-dev libxkbcommon-dev \
+                libglvnd-dev libgles2-mesa-dev libcairo2-dev \
+                libcurl4-openssl-dev libfontconfig1-dev libfreetype-dev \
+                libgdk-pixbuf-2.0-dev libglib2.0-dev libharfbuzz-dev \
+                libjxl-dev libmpdclient-dev libwebp-dev libtag1-dev \
+                librsvg2-dev libpango1.0-dev mpd mpc
+          - name: fedora-44
+            image: fedora:44
+            install: |
+              dnf install -y \
+                git meson ninja-build gcc-c++ pkgconf \
+                nlohmann-json-devel stb-devel wayland-protocols-devel \
+                wayland-devel libxkbcommon-devel libglvnd-devel cairo-devel \
+                libcurl-devel fontconfig-devel freetype-devel gdk-pixbuf2-devel \
+                glib2-devel harfbuzz-devel libjxl-devel libmpdclient-devel \
+                libwebp-devel taglib-devel librsvg2-devel pango-devel mpd mpc
+    container: ${{ matrix.image }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: ${{ matrix.install }}
+
+      - name: Build
+        run: |
+          meson setup build
+          meson compile -C build
+
+      - name: Unit tests
+        run: meson test -C build --print-errorlogs
+
+      # Sandbox start, test and stop in one shell invocation so the
+      # throwaway daemon is not reaped between steps (see BUILDING.md).
+      # The sandbox script's own daemon does not survive its spawning
+      # script exiting in every environment (observed locally: mpd
+      # exits and removes its pidfile right after start returns), so
+      # spawn our own instance in this shell, which stays alive for
+      # the whole step; if the script's instance survived, this one
+      # fails to bind and the test simply talks to that one.
+      - name: Sandbox MPD integration test
+        run: |
+          eval "$(tests/sandbox-mpd.sh start)"
+          mpd --no-daemon "$MPD_SANDBOX_DIR/mpd.conf" \
+            >"$MPD_SANDBOX_DIR/mpd.stdout.log" 2>&1 &
+          mpd_pid=$!
+          trap 'kill $mpd_pid 2>/dev/null; tests/sandbox-mpd.sh stop' EXIT
+          for _ in $(seq 1 50); do
+            if (exec 3<>"/dev/tcp/127.0.0.1/$MPD_PORT") 2>/dev/null; then
+              exec 3>&- 3<&-
+              break
+            fi
+            sleep 0.1
+          done
+          SIRINIA_TEST_MPD_HOST="$MPD_HOST" \
+          SIRINIA_TEST_MPD_PORT="$MPD_PORT" \
+            ./build/test_mpd_playlists
+
+  nix-build:
+    name: nix build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: nixos/nix:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build with Nix (x86_64) and eval aarch64
+        run: |
+          nix --extra-experimental-features 'nix-command flakes' \
+            build .#packages.x86_64-linux.default --print-build-logs
+          nix --extra-experimental-features 'nix-command flakes' \
+            eval .#packages.aarch64-linux.default.version
