@@ -5867,7 +5867,7 @@ namespace mpdplayer {
                     })));
         settingsRow(cardBody, "Color mode",
                     "Shell (auto) follows the running desktop shell — Pollen or Noctalia; System follows "
-                    "the desktop light/dark setting; Builtin and Custom use the palette below.",
+                    "the desktop light/dark setting. Builtin and Custom show their palette picker below.",
                     endControl(ui::select({
                         .options = std::vector<std::string>{"Shell (auto)", "Noctalia", "Pollen", "System", "Builtin", "Custom"},
                         .selectedIndex = static_cast<std::size_t>(modeIndex),
@@ -5882,7 +5882,7 @@ namespace mpdplayer {
                                                          : "auto");
                         },
                     })));
-        {
+        if (m_appearanceMode == "builtin") {
           const std::vector<std::string> names = builtinPaletteNames();
           int builtinIndex = 0;
           for (int i = 0; i < static_cast<int>(names.size()); ++i) {
@@ -5890,7 +5890,8 @@ namespace mpdplayer {
               builtinIndex = i;
             }
           }
-          settingsRow(cardBody, "Builtin palette", "Switches the color mode to Builtin.",
+          settingsRow(cardBody, "Builtin palette",
+                      "Built-in palette shared with the shells; light/dark follow the color scheme above.",
                       endControl(ui::select({
                           .options = names,
                           .selectedIndex = static_cast<std::size_t>(builtinIndex),
@@ -5945,7 +5946,7 @@ namespace mpdplayer {
                       "leaving the field; clear the field to restore the palette default.",
                       std::move(controls));
         }
-        {
+        if (m_appearanceMode == "custom") {
           auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
           controls->addChild(ui::button({
               .text = "Import…",
@@ -6048,7 +6049,8 @@ namespace mpdplayer {
               ? "None imported."
               : std::format("Active file: {}.json", m_appearanceCustom);
           settingsRow(cardBody, "Custom palette",
-                      "Palette JSON in the shell format (v1/v2/v3). Missing roles fall back to the builtin base.",
+                      "Palette JSON in the shell format (v1/v2/v3). Missing roles are derived; an "
+                      "unreadable file falls back to the baseline palette.",
                       std::move(controls));
           settingsCaption(cardBody, customSubtitle.c_str());
         }
