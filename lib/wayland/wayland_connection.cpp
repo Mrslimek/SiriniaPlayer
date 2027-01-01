@@ -1067,6 +1067,7 @@ void WaylandConnection::bindGlobal(
   if (interfaceName == wl_compositor_interface.name) {
     const auto bindVersion = std::min(version, kCompositorVersion);
     m_compositor = static_cast<wl_compositor*>(wl_registry_bind(registry, name, &wl_compositor_interface, bindVersion));
+    m_seatHandler.setCompositor(m_compositor);
     return;
   }
 
@@ -1081,6 +1082,7 @@ void WaylandConnection::bindGlobal(
   if (interfaceName == wl_shm_interface.name) {
     const auto bindVersion = std::min(version, kShmVersion);
     m_shm = static_cast<wl_shm*>(wl_registry_bind(registry, name, &wl_shm_interface, bindVersion));
+    m_seatHandler.setShm(m_shm);
     return;
   }
 

@@ -728,20 +728,30 @@ namespace mpdplayer {
 
   bool NoctaliaPaletteWatcher::loadAndApply(const std::filesystem::path& palettePath,
                                              const std::string& builtinName) {
+    // No usable Noctalia palette (absent config, wallpaper source,
+    // missing/unusable file): fall back to Noctalia's own default
+    // palette rather than the generic baseline, so the mode stays
+    // recognizably Noctalia even without Noctalia installed.
+    const auto shellDefault = [this]() {
+      if (const auto builtin = builtinPalette("Noctalia", m_light)) {
+        return *builtin;
+      }
+      return fallbackPalette(m_light);
+    };
     if (palettePath.empty()) {
       if (const auto builtin = builtinPalette(builtinName, m_light)) {
         return applyPalette(*builtin, "builtin " + builtinName);
       }
-      return applyPalette(fallbackPalette(m_light), "fallback");
+      return applyPalette(shellDefault(), "Noctalia default");
     }
     const auto text = readFile(palettePath);
     if (!text.has_value()) {
-      return applyPalette(fallbackPalette(m_light), "fallback");
+      return applyPalette(shellDefault(), "Noctalia default");
     }
     const auto parsed = parseNoctaliaPalette(*text, m_light);
     if (!parsed.has_value()) {
       kLog.warn("ignoring unusable palette {}", palettePath.string());
-      return applyPalette(fallbackPalette(m_light), "fallback");
+      return applyPalette(shellDefault(), "Noctalia default");
     }
     return applyPalette(*parsed, "palette " + palettePath.string());
   }
@@ -814,6 +824,15 @@ namespace mpdplayer {
     // template is disabled and its file removed): resolve from
     // pollen.toml like the Noctalia path.
     m_light = schemeOverride.value_or(m_pollenLight.value_or(lightHint));
+    // Mirror of the Noctalia path: without a usable Pollen palette,
+    // fall back to Pollen's own default palette (its config default
+    // builtin), not the generic baseline.
+    const auto pollenDefault = [this]() {
+      if (const auto builtin = builtinPalette("Pollen", m_light)) {
+        return *builtin;
+      }
+      return fallbackPalette(m_light);
+    };
     if (!m_pollenPalettePath.empty()) {
       if (const auto text = readFile(m_pollenPalettePath)) {
         if (const auto parsed = parseNoctaliaPalette(*text, m_light)) {
@@ -821,12 +840,12 @@ namespace mpdplayer {
         }
         kLog.warn("ignoring unusable Pollen palette {}", m_pollenPalettePath.string());
       }
-      return applyPalette(fallbackPalette(m_light), "Pollen fallback");
+      return applyPalette(pollenDefault(), "Pollen default");
     }
     if (const auto builtin = builtinPalette(m_pollenBuiltinName, m_light)) {
       return applyPalette(*builtin, "Pollen builtin " + m_pollenBuiltinName);
     }
-    return applyPalette(fallbackPalette(m_light), "Pollen fallback");
+    return applyPalette(pollenDefault(), "Pollen default");
   }
 
   bool NoctaliaPaletteWatcher::poll() {

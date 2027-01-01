@@ -3367,11 +3367,13 @@ namespace mpdplayer {
         .height = h,
     });
 
-    // In-app titlebar with window controls, shown only when the
-    // compositor is not providing server-side decorations (e.g.
-    // GNOME/mutter refuses SSD): mirrors Luciole — the Appearance
-    // toggle forces client-side mode, otherwise SSD wins when offered.
-    if (m_surface != nullptr && !m_surface->serverDecorated() && !m_surface->fullscreen()) {
+    // In-app titlebar with window controls. Shown when forced via
+    // the Appearance toggle, or while the compositor has not granted
+    // server-side decorations on a decoration-capable surface. On
+    // decoration-less compositors (e.g. GNOME/mutter) the toggle
+    // alone decides, so shortcut-only users can hide the buttons.
+    if (m_surface != nullptr && !m_surface->fullscreen() &&
+        (m_windowControls || (m_surface->supportsSSD() && !m_surface->serverDecorated()))) {
       auto titlebar = ui::row({
           .align = FlexAlign::Center,
           .gap = Style::spaceSm,
@@ -5922,11 +5924,11 @@ namespace mpdplayer {
         settingsRow(cardBody, "Reduce animations",
                     "Minimizes interface animation durations.",
                     toggleControl(m_reduceAnimations, [this](bool reduce) { setReduceAnimations(reduce); }));
-        if (m_surface != nullptr && m_surface->supportsSSD()) {
+        if (m_surface != nullptr) {
           settingsRow(cardBody, "Force in-app window controls",
-                      "Show Sirinia's own minimize / maximize / close buttons even when the compositor "
-                      "provides its own decorations. Off: buttons appear only on compositors without "
-                      "server-side decorations (e.g. GNOME).",
+                      "Show Sirinia's own minimize / maximize / close buttons. Off hides them (use "
+                      "keyboard shortcuts instead); on compositors with decorations they also stay "
+                      "hidden while decorations are granted.",
                       toggleControl(m_windowControls, [this](bool enabled) { setWindowControlsEnabled(enabled); }));
         }
         if (!m_appearanceNote.empty()) {

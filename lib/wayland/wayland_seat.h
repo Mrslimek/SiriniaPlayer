@@ -11,9 +11,12 @@
 #include <vector>
 
 struct wl_array;
+struct wl_compositor;
+struct wl_cursor_theme;
 struct wl_keyboard;
 struct wl_pointer;
 struct wl_seat;
+struct wl_shm;
 struct wl_surface;
 struct wl_touch;
 struct wp_cursor_shape_manager_v1;
@@ -80,6 +83,8 @@ public:
 
   void bind(wl_seat* seat);
   void setCursorShapeManager(wp_cursor_shape_manager_v1* manager);
+  void setShm(wl_shm* shm);
+  void setCompositor(wl_compositor* compositor);
   void setPointerEventCallback(PointerEventCallback callback);
   void setKeyboardEventCallback(KeyboardEventCallback callback);
   void setKeyboardFocusCallback(KeyboardFocusCallback callback);
@@ -176,6 +181,13 @@ private:
   wl_pointer* m_pointer = nullptr;
   wp_cursor_shape_manager_v1* m_cursorShapeManager = nullptr;
   wp_cursor_shape_device_v1* m_cursorShapeDevice = nullptr;
+  // Legacy wl_cursor fallback for compositors without the
+  // cursor-shape protocol (e.g. mutter 46 / Ubuntu 24.04).
+  wl_shm* m_shm = nullptr;
+  wl_compositor* m_compositor = nullptr;
+  wl_cursor_theme* m_cursorTheme = nullptr;
+  bool m_cursorThemeTried = false;
+  void applyLegacyCursor(std::uint32_t serial, std::uint32_t shape);
   PointerEventCallback m_pointerEventCallback;
   std::vector<PointerEvent> m_pendingPointerEvents;
   std::uint32_t m_pendingAxisSource = 0;

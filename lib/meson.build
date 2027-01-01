@@ -45,6 +45,7 @@ endif
 
 _noctalia_ui_system_dependencies = [
   dependency('wayland-client'),
+  dependency('wayland-cursor'),
   _noctalia_ui_egl_dep,
   _noctalia_ui_gles2_dep,
   dependency('wayland-egl'),
