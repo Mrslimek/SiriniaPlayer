@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace mpdplayer {
@@ -39,6 +40,16 @@ namespace mpdplayer {
   // Names of the builtin palettes embedded from upstream (for pickers).
   [[nodiscard]] std::vector<std::string> builtinPaletteNames();
 
+  // The key color roles a user can override individually in Custom
+  // mode, with the config.toml [appearance] key each persists to.
+  // The primary role keeps the historical `appearance.accent` key.
+  struct CustomColorRole {
+    ColorRole role;
+    const char* label;
+    const char* settingKey;
+  };
+  [[nodiscard]] std::vector<CustomColorRole> customColorRoles();
+
   // Sirinia's own appearance choice, layered over the shell watchers.
   // Mode::Noctalia/Mode::Pollen keep the matching shell-driven
   // behavior; Mode::ShellAuto picks the shell from the session
@@ -50,7 +61,10 @@ namespace mpdplayer {
     Mode mode = Mode::Noctalia;
     std::string builtin;
     std::filesystem::path customPath;
-    std::optional<std::string> accent;       // "#RRGGBB" primary override
+    // "#RRGGBB" per-role color overrides (Custom mode only), applied
+    // on top of the resolved palette: accent families also re-derive
+    // their container/on-color pairs.
+    std::vector<std::pair<ColorRole, std::string>> roleOverrides;
     std::optional<bool> systemLight;         // explicit scheme override (any mode)
     std::optional<bool> portalLight;         // raw portal preference (fallback resolution)
   };
@@ -67,10 +81,11 @@ namespace mpdplayer {
   private:
     void resolve();
     void resolvePollen();
-    bool loadAndApply(const std::optional<std::string>& accent);
-    bool loadPollenAndApply(const std::optional<std::string>& accent, bool lightHint,
+    bool loadAndApply(const std::vector<std::pair<ColorRole, std::string>>& overrides);
+    bool loadPollenAndApply(const std::vector<std::pair<ColorRole, std::string>>& overrides, bool lightHint,
                             const std::optional<bool>& schemeOverride);
-    bool applyPalette(Palette candidate, const std::optional<std::string>& accent, const std::string& what);
+    bool applyPalette(Palette candidate, const std::vector<std::pair<ColorRole, std::string>>& overrides,
+                      const std::string& what);
 
     AppearanceProvider m_provider;
     std::filesystem::path m_settingsPath;

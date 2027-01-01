@@ -5867,7 +5867,7 @@ namespace mpdplayer {
                     })));
         settingsRow(cardBody, "Color mode",
                     "Shell (auto) follows the running desktop shell — Pollen or Noctalia; System follows "
-                    "the desktop light/dark setting. Builtin and Custom show their palette picker below.",
+                    "the desktop light/dark setting. Builtin shows its palette picker; Custom shows key colors below.",
                     endControl(ui::select({
                         .options = std::vector<std::string>{"Shell (auto)", "Noctalia", "Pollen", "System", "Builtin", "Custom"},
                         .selectedIndex = static_cast<std::size_t>(modeIndex),
@@ -5905,46 +5905,197 @@ namespace mpdplayer {
                       })));
         }
         if (m_appearanceMode == "custom") {
-          // Luciole input pattern: commit on Enter/focus-loss only, so
-          // partial typing never changes the palette mid-edit. An
-          // empty field clears the override; invalid text reverts to
-          // the applied value.
-          auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
-          const auto commitAccent = [this] {
-            if (m_accentInput == nullptr) {
-              return;
-            }
-            const std::string text = m_accentInput->value();
-            const auto first = text.find_first_not_of(" \t");
-            if (first == std::string::npos) {
-              setAppearanceAccent("");
-              return;
-            }
-            const auto last = text.find_last_not_of(" \t");
-            std::string value = text.substr(first, last - first + 1);
-            if (value.front() != '#') {
-              value = "#" + value;
-            }
-            Color parsed;
-            if (value.size() == 7 && tryParseHexColor(value, parsed)) {
-              setAppearanceAccent(value);
-            } else {
-              m_accentInput->setValue(m_accentText);
-            }
+          // Key-color editor: fields only stage hex text — nothing
+          // applies until Preview (temporary, revertible via the bar
+          // below) or Apply (persisted). The swatch button opens a
+          // color palette grid; the placeholder shows the role's
+          // current palette color, an empty field clears its override.
+          const auto roles = customColorRoles();
+          const auto hexOf = [](const Color& color) {
+            const auto channel = [](float value) {
+              return static_cast<int>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
+            };
+            char hex[16];
+            std::snprintf(hex, sizeof(hex), "#%02X%02X%02X", channel(color.r), channel(color.g), channel(color.b));
+            return std::string(hex);
           };
-          controls->addChild(ui::input({
-              .out = &m_accentInput,
-              .value = m_accentText,
-              .placeholder = "#RRGGBB",
-              .width = 180.0F,
-              .height = Style::controlHeight,
-              .onSubmit = [commitAccent](const std::string&) { commitAccent(); },
-              .onFocusLoss = commitAccent,
-          }));
-          settingsRow(cardBody, "Accent color",
-                      "Overrides the primary color of the custom palette. Applies on Enter or when "
-                      "leaving the field; clear the field to restore the palette default.",
-                      std::move(controls));
+          const auto labelOf = [&roles](ColorRole role) {
+            for (const auto& def : roles) {
+              if (def.role == role) {
+                return std::string(def.label);
+              }
+            }
+            return std::string{"color"};
+          };
+          const std::string baseCaption = m_appearanceCustom.empty()
+              ? "Base palette: baseline (no file imported below). Scheme Automatic follows the running "
+                "shell's light/dark mode."
+              : "Base palette: the imported file below; these fields override individual roles.";
+          settingsCaption(cardBody, baseCaption.c_str());
+          static constexpr char const* kRoleHints[] = {
+              "Buttons, highlights and the play button",
+              "Secondary accents and badges",
+              "Supporting accents",
+              "Destructive actions and errors",
+              "Window background",
+              "Text on the background",
+          };
+          for (std::size_t i = 0; i < roles.size(); ++i) {
+            const auto& def = roles[i];
+            const auto stagedIt = m_customStaged.find(def.role);
+            const auto storedIt = m_customColors.find(def.role);
+            const std::string initial = stagedIt != m_customStaged.end() ? stagedIt->second
+                : storedIt != m_customColors.end() ? storedIt->second
+                                                   : std::string{};
+            Color swatch = colorForRole(def.role);
+            if (!initial.empty()) {
+              Color parsed;
+              if (tryParseHexColor(initial, parsed)) {
+                swatch = parsed;
+              }
+            }
+            auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
+            Button::ButtonPalette swatchPalette;
+            swatchPalette.borderWidth = 1.0F;
+            const ColorSpec swatchSpec = fixedColorSpec(swatch);
+            const ColorSpec swatchBorder = colorSpecFromRole(ColorRole::OutlineVariant);
+            for (auto* state : {&swatchPalette.normal, &swatchPalette.hover, &swatchPalette.pressed,
+                                &swatchPalette.disabled}) {
+              state->bg = swatchSpec;
+              state->border = swatchBorder;
+              state->label = swatchSpec;
+            }
+            controls->addChild(ui::button({
+                .customPalette = swatchPalette,
+                .tooltip = "Pick a color",
+                .minWidth = 30.0F,
+                .minHeight = 30.0F,
+                .padding = 0.0F,
+                .width = 30.0F,
+                .height = 30.0F,
+                .onClick =
+                    [this, role = def.role]() {
+                      m_customStaged = captureCustomColorFields();
+                      m_colorPickerRole = m_colorPickerRole.has_value() && *m_colorPickerRole == role
+                          ? std::nullopt
+                          : std::optional<ColorRole>(role);
+                      requestRebuild();
+                    },
+                .configure = [](Button& button) { button.setTabStop(false); },
+            }));
+            controls->addChild(ui::input({
+                .out = &m_customColorInputs[i],
+                .value = initial,
+                .placeholder = hexOf(colorForRole(def.role)),
+                .width = 150.0F,
+                .height = Style::controlHeight,
+                .onSubmit = [this](const std::string&) { previewCustomColorFields(); },
+            }));
+            settingsRow(cardBody, def.label,
+                        i < sizeof(kRoleHints) / sizeof(kRoleHints[0]) ? kRoleHints[i] : "", std::move(controls));
+          }
+          if (m_colorPickerRole.has_value()) {
+            static constexpr const char* kSwatches[] = {
+                "#F44336", "#E91E63", "#9C27B0", "#673AB7", "#3F51B5", "#2196F3", "#03A9F4", "#00BCD4",
+                "#009688", "#4CAF50", "#8BC34A", "#CDDC39", "#FFEB3B", "#FFC107", "#FF9800", "#FF5722",
+                "#795548", "#9E9E9E", "#607D8B", "#000000", "#FFFFFF", "#B71C1C", "#880E4F", "#4A148C",
+                "#1A237E", "#0D47A1", "#006064", "#004D40", "#1B5E20", "#33691E", "#F57F17", "#E65100",
+                "#4E342E", "#212121", "#616161", "#EEEEEE",
+            };
+            auto grid = ui::row({.justify = FlexJustify::End, .wrap = true, .gap = 6.0F, .width = 320.0F});
+            for (const char* hexText : kSwatches) {
+              Color color;
+              if (!tryParseHexColor(hexText, color)) {
+                continue;
+              }
+              Button::ButtonPalette palette;
+              palette.borderWidth = 1.0F;
+              const ColorSpec spec = fixedColorSpec(color);
+              const ColorSpec border = colorSpecFromRole(ColorRole::OutlineVariant);
+              for (auto* state : {&palette.normal, &palette.hover, &palette.pressed, &palette.disabled}) {
+                state->bg = spec;
+                state->border = border;
+                state->label = spec;
+              }
+              const std::string hex = hexText;
+              grid->addChild(ui::button({
+                  .customPalette = palette,
+                  .tooltip = hex,
+                  .minWidth = 26.0F,
+                  .minHeight = 26.0F,
+                  .padding = 0.0F,
+                  .width = 26.0F,
+                  .height = 26.0F,
+                  .onClick =
+                      [this, role = *m_colorPickerRole, hex]() {
+                        auto staged = captureCustomColorFields();
+                        staged[role] = hex;
+                        m_customStaged = std::move(staged);
+                        m_colorPickerRole.reset();
+                        requestRebuild();
+                      },
+                  .configure = [](Button& button) { button.setTabStop(false); },
+              }));
+            }
+            const std::string pickerHint =
+                std::format("Pick a color for {} — or type a hex value in its field.", labelOf(*m_colorPickerRole));
+            settingsRow(cardBody, "Color palette", pickerHint.c_str(), endControl(std::move(grid)));
+          }
+          {
+            auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
+            controls->addChild(ui::button({
+                .text = "Preview",
+                .variant = ButtonVariant::Ghost,
+                .tooltip = "Show the staged colors on the canvas without saving",
+                .minHeight = Style::controlHeightSm,
+                .styleRadius = Style::radiusMd,
+                .onClick = [this]() { previewCustomColorFields(); },
+                .configure = [](Button& button) { button.setTabStop(false); },
+            }));
+            controls->addChild(ui::button({
+                .text = "Apply",
+                .variant = ButtonVariant::Default,
+                .tooltip = "Save the staged colors",
+                .minHeight = Style::controlHeightSm,
+                .styleRadius = Style::radiusMd,
+                .onClick = [this]() { applyCustomColorFields(); },
+                .configure = [](Button& button) { button.setTabStop(false); },
+            }));
+            settingsRow(cardBody, "Preview / apply custom colors",
+                        "Typing alone never changes the theme. Preview renders the staged colors "
+                        "temporarily; Apply saves them. An empty field clears that role's override.",
+                        std::move(controls));
+          }
+          if (m_customPreview.has_value()) {
+            auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
+            controls->addChild(ui::button({
+                .text = "Keep changes",
+                .variant = ButtonVariant::Default,
+                .tooltip = "Save the previewed colors",
+                .minHeight = Style::controlHeightSm,
+                .styleRadius = Style::radiusMd,
+                .onClick =
+                    [this]() {
+                      if (m_customPreview.has_value()) {
+                        applyCustomColors(*m_customPreview);
+                      }
+                    },
+                .configure = [](Button& button) { button.setTabStop(false); },
+            }));
+            controls->addChild(ui::button({
+                .text = "Revert",
+                .variant = ButtonVariant::Ghost,
+                .tooltip = "Restore the applied palette",
+                .minHeight = Style::controlHeightSm,
+                .styleRadius = Style::radiusMd,
+                .onClick = [this]() { revertCustomColors(); },
+                .configure = [](Button& button) { button.setTabStop(false); },
+            }));
+            settingsRow(cardBody, "Preview active",
+                        "The canvas shows unapplied custom colors. Keep to save them, or revert to the "
+                        "applied palette.",
+                        std::move(controls));
+          }
         }
         if (m_appearanceMode == "custom") {
           auto controls = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = 8.0F, .width = 320.0F});
@@ -6045,12 +6196,15 @@ namespace mpdplayer {
               },
               .configure = [](Button& button) { button.setTabStop(false); },
           }));
-          const std::string customSubtitle = m_appearanceCustom.empty()
-              ? "None imported."
-              : std::format("Active file: {}.json", m_appearanceCustom);
+          const std::string customSubtitle =
+              m_appearanceCustom.empty()
+                  ? "None imported — the baseline palette for the current scheme is shown. Set key "
+                    "colors above, or import a palette JSON to use it as the base."
+                  : std::format("Active file: {}.json — key colors above override its roles.",
+                                m_appearanceCustom);
           settingsRow(cardBody, "Custom palette",
-                      "Palette JSON in the shell format (v1/v2/v3). Missing roles are derived; an "
-                      "unreadable file falls back to the baseline palette.",
+                      "Import a full palette JSON (shell format v1/v2/v3) as the base palette. "
+                      "Missing roles are derived; an unreadable file falls back to the baseline.",
                       std::move(controls));
           settingsCaption(cardBody, customSubtitle.c_str());
         }

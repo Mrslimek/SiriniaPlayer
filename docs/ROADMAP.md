@@ -273,7 +273,13 @@ Appearance tab (Settings; all values in `[appearance]` config):
   Catppuccin, Dracula, Eldritch, Gruvbox, Kanagawa, Noctalia, Nord,
   Rosé Pine, Tokyo-Night); extend the ported table if upstream adds
   more.
-- Accent override (primary color picker).
+- Custom key colors (primary/secondary/tertiary/error/surface/text)
+  edited in staged fields with a swatch palette picker — typing
+  never applies; [Preview] renders temporarily with a Keep/Revert
+  bar, [Apply] persists. Accent-style overrides are Custom-only
+  (shell modes keep shell colors, builtins stay complete). With no
+  palette file imported, Custom shows the baseline palette for the
+  scheme (Automatic follows the running shell) — captioned as such.
 - Custom palette import/export as JSON (role → hex) using the
   existing `parseNoctaliaPalette()`; files stored in
   `~/.config/sirinia/palettes/`, missing roles fall back to the
