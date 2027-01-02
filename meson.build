@@ -1,5 +1,5 @@
 project('sirinia', ['c', 'cpp'],
-  version: '0.0.9',
+  version: '0.0.10',
   meson_version: '>=1.1',
   default_options: [
     'cpp_std=c++23',
