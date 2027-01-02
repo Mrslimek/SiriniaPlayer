@@ -43,11 +43,11 @@ clean: ## Remove the build directory
 pkg: ## Build the AUR package with makepkg (clones upstream master from GitHub)
 	cd $(AUR_DIR) && makepkg -f --noconfirm
 
-sirinia-git: ## Build the sirinia-git AUR package and install it via pacman (makepkg -si; asks for sudo)
-	cd $(AUR_DIR) && makepkg -si --noconfirm
+sirinia-git: ## Build the sirinia-git AUR package and install it via pacman (makepkg -fsi; asks for sudo)
+	cd $(AUR_DIR) && makepkg -fsi --noconfirm
 
-sirinia-bin: ## Build the sirinia-bin AUR package (prebuilt tarball) and install it via pacman (makepkg -si; asks for sudo)
-	cd $(AUR_BIN_DIR) && makepkg -si --noconfirm
+sirinia-bin: ## Build the sirinia-bin AUR package (prebuilt tarball) and install it via pacman (makepkg -fsi; asks for sudo)
+	cd $(AUR_BIN_DIR) && makepkg -fsi --noconfirm
 
 # Short aliases
 b: build ## Alias for build
