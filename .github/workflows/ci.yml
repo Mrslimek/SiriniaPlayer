@@ -94,16 +94,25 @@ jobs:
           SIRINIA_TEST_MPD_PORT="$MPD_PORT" \
             ./build/test_mpd_playlists
 
+  # No container here: JS actions (checkout) cannot run inside a
+  # nixos/nix container (no glibc loader for the node binary), so
+  # install Nix on the runner instead.
   nix-build:
     name: nix build
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    container: nixos/nix:latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Nix
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf -L \
+            https://install.determinate.systems/nix \
+            | sh -s -- install --no-confirm
+
       - name: Build with Nix (x86_64) and eval aarch64
         run: |
+          . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
           nix --extra-experimental-features 'nix-command flakes' \
             build .#packages.x86_64-linux.default --print-build-logs
           nix --extra-experimental-features 'nix-command flakes' \
