@@ -207,6 +207,7 @@ namespace mpdplayer {
     if (!ensureOk(error)) {
       return false;
     }
+#if LIBMPDCLIENT_CHECK_VERSION(2, 23, 0)
     if (!mpd_send_playlistlength(m_connection, name.c_str())) {
       error = errorMessage();
       (void)mpd_connection_clear_error(m_connection);
@@ -230,6 +231,31 @@ namespace mpdplayer {
       return false;
     }
     return songs >= 0;
+#else
+    // The playlistlength command arrived in libmpdclient 2.23; on older
+    // libraries (Ubuntu 24.04 ships 2.22) count by receiving the
+    // playlist metadata instead. Slower, but correct.
+    if (!mpd_send_list_playlist_meta(m_connection, name.c_str())) {
+      error = errorMessage();
+      (void)mpd_connection_clear_error(m_connection);
+      return false;
+    }
+    songs = 0;
+    while (mpd_entity* entity = mpd_recv_entity(m_connection)) {
+      if (mpd_entity_get_type(entity) == MPD_ENTITY_TYPE_SONG) {
+        ++songs;
+      }
+      mpd_entity_free(entity);
+    }
+    (void)mpd_response_finish(m_connection);
+    if (mpd_connection_get_error(m_connection) != MPD_ERROR_SUCCESS) {
+      error = errorMessage();
+      (void)mpd_connection_clear_error(m_connection);
+      songs = -1;
+      return false;
+    }
+    return true;
+#endif
   }
 
   bool MpdClient::sendIdleSubscriptions(std::string& error) {
