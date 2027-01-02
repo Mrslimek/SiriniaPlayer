@@ -792,10 +792,50 @@ namespace mpdplayer {
   }
 
   bool MpdClient::saveQueueAsPlaylist(const std::string& name, int mode, std::string& error) {
-    const mpd_queue_save_mode saveMode = mode == 1   ? MPD_QUEUE_SAVE_MODE_APPEND
-        : mode == 2                                  ? MPD_QUEUE_SAVE_MODE_REPLACE
-                                                     : MPD_QUEUE_SAVE_MODE_CREATE;
-    if (ensureOk(error) && mpd_run_save_queue(m_connection, name.c_str(), saveMode)) {
+    if (!ensureOk(error)) {
+      return false;
+    }
+    // The save modes (create/append/replace) need an MPD 0.24+ server.
+    // libmpdclient >= 2.22 sends the mode argument unconditionally,
+    // which older servers reject ("wrong number of arguments for
+    // save" — Ubuntu 24.04's mpd 0.23), so emulate the modes with
+    // pre-0.24 primitives there.
+    const unsigned* version = mpd_connection_get_server_version(m_connection);
+    const bool saveModesSupported = version != nullptr && (version[0] != 0 || version[1] >= 24);
+    if (saveModesSupported) {
+      const mpd_queue_save_mode saveMode = mode == 1   ? MPD_QUEUE_SAVE_MODE_APPEND
+          : mode == 2                                  ? MPD_QUEUE_SAVE_MODE_REPLACE
+                                                       : MPD_QUEUE_SAVE_MODE_CREATE;
+      if (mpd_run_save_queue(m_connection, name.c_str(), saveMode)) {
+        return true;
+      }
+      error = errorMessage();
+      return false;
+    }
+    if (mode == 1) {
+      // Append: playlistadd creates the playlist when missing.
+      PlaybackSnapshot snapshot;
+      if (!fetchPlayback(snapshot, error)) {
+        return false;
+      }
+      for (const Track& track : snapshot.queue) {
+        if (!mpd_run_playlist_add(m_connection, name.c_str(), track.uri.c_str())) {
+          error = errorMessage();
+          (void)mpd_connection_clear_error(m_connection);
+          return false;
+        }
+      }
+      return true;
+    }
+    if (mode == 0 && playlistExists(name)) {
+      // Create must not clobber an existing playlist (the server
+      // enforces this for mode=create on 0.24+; old save overwrites).
+      error = std::format("Playlist '{}' already exists", name);
+      return false;
+    }
+    // Create (when absent) and replace both map to the old save,
+    // which writes the whole queue as the playlist file.
+    if (mpd_run_save(m_connection, name.c_str())) {
       return true;
     }
     error = errorMessage();
