@@ -44,8 +44,9 @@ single rows via `notifyItemChanged`.
 `lib/` is a copy of upstream `noctalia-dev/noctalia`'s `lib/` at
 commit `2ceac56ddfa5175666fd77cd983c0dcc156ab845`, integrated per
 upstream's documented consumer pattern (`subdir('lib')`, outputs
-`noctalia_ui_dep` and `noctalia_ui_codecs_dep`). The MIT license is in
-`LICENSE`. It is *almost* verbatim — deliberate local patches, kept
+`noctalia_ui_dep` and `noctalia_ui_codecs_dep`). The noctalia-ui MIT
+license is in `lib/LICENSE` (the root `LICENSE` covers Sirinia itself).
+It is *almost* verbatim — deliberate local patches, kept
 minimal:
 
 1. `Slider` tooltip support (`lib/ui/controls/slider.{h,cpp}`) —
@@ -125,11 +126,12 @@ library; none required modifying `lib/` beyond the patches above:
     desktop fonts lack (e.g. CJK) render as tofu boxes — fontconfig/
     Pango behaviour shared with the shell.
 
-Current product limits (see [ROADMAP](ROADMAP.md) and
-[documented bugs](documented_bugs.md)): no adaptive layout yet
-(small windows rely on the window minimum; the fixed bar can clip
-below ~830px — Phase 13), track-details Artist/Album misalignment
-(bug #1, parked).
+Current product limits (see
+[GitHub Issues](https://github.com/Mrslimek/SiriniaPlayer/issues)): no
+adaptive layout yet (small windows rely on the window minimum; the
+fixed bar can clip below ~830px — Phase 13), track-details
+Artist/Album misalignment ([#4](https://github.com/Mrslimek/SiriniaPlayer/issues/4),
+parked).
 
 ## Verification history
 

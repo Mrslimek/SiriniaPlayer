@@ -22,9 +22,8 @@ every control still works.
 - MPRIS media control, global search (`Ctrl+K`), clipboard in all text fields
 
 **[Screenshots](#screenshots)** · [Installation](#installation) ·
-[Features](docs/FEATURES.md) · [Configuration](docs/CONFIGURATION.md) ·
-[Architecture](docs/ARCHITECTURE.md) · [Building](docs/BUILDING.md) ·
-[Roadmap](docs/ROADMAP.md)
+[Configuration](docs/CONFIGURATION.md) ·
+[Architecture](docs/ARCHITECTURE.md) · [Building](docs/BUILDING.md)
 
 ## Screenshots
 
@@ -110,15 +109,17 @@ Sirinia is an experimental personal project, developed largely with AI
 assistance ("vibe-coded"). It is used daily by its author and the test
 suite is green, but expect rough edges, a changing UI, and breaking
 changes without notice. There is no support guarantee — please check
-the [known issues](docs/documented_bugs.md) before reporting a bug.
+the [known issues](https://github.com/Mrslimek/SiriniaPlayer/issues)
+before reporting a bug.
 
 ## Documentation
 
-- [Features](docs/FEATURES.md) — browsing, playback, playlists, search
 - [Configuration](docs/CONFIGURATION.md) — MPD connection, settings
   file, keybindings, environment variables
 - [Architecture](docs/ARCHITECTURE.md) — how it's built on
   `noctalia-ui`, vendored-lib patches, limitations
 - [Building & development](docs/BUILDING.md) — Makefile shortcuts,
   versioning, tests, packaging
-- [Roadmap](docs/ROADMAP.md) · [Known issues](docs/documented_bugs.md)
+- [Known issues](https://github.com/Mrslimek/SiriniaPlayer/issues)
+- [Contributing](CONTRIBUTING.md) — building, testing, code and
+  commit conventions

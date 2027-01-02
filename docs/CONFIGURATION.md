@@ -72,4 +72,4 @@ typing in search fields never triggers track switching).
 
 Logs go to stderr and to `~/.cache/sirinia/sirinia.log`.
 
-See also: [Features](FEATURES.md) · [Building](BUILDING.md)
+See also: [Building](BUILDING.md)
